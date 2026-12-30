@@ -46,6 +46,7 @@ const ROUTES = {
   'https://www.linkedin.com/jobs/search-results/?currentJobId=4483723475&keywords=data%20scientist': fx('linkedin-new-search.html'),
   'https://job-boards.greenhouse.io/acme/jobs/dropdowns': fx('misc-dropdowns.html'),
   'https://careers.acme-robotics.example/apply/ai-questions': fx('ai-questions.html'),
+  'https://www.ziprecruiter.com/jobs/v2/test-ai-retry': fx('ziprecruiter-1click.html'),
   'https://www.ziprecruiter.com/jobs/v2/test-1click': fx('ziprecruiter-1click.html'),
   'https://acme.wd5.myworkdayjobs.com/en-US/careers/job/New-York-NY/ML-Engineer_123/apply/myExperience': fx('workday-experience.html'),
   'https://acme.wd5.myworkdayjobs.com/en-US/careers/job/New-York-NY/ML-Engineer_123/apply/myExperience?v=skills': fx('workday-experience.html'),
@@ -578,6 +579,90 @@ try {
     assert.deepEqual(v, { spon: 'No', li: 'https://www.linkedin.com/in/ada', search: '', searchFlag: false, exit: false });
     await p.waitForTimeout(7000);
     assert.equal(await p.evaluate(() => window.__submitted), false);
+  });
+
+  await check('AI retry: questions appear on a dynamic form and only remaining answers go to the chosen model', async () => {
+    const saved = await ext.evaluate(() => chrome.storage.local.get(['profile', 'settings', 'gemmaUsage', '__testNanoReply']));
+    let page, panel, client, session, evaluateOffscreen;
+    try {
+      await ext.evaluate(async (s) => {
+        const llm = { provider: 'gemma', model: 'gemma-4-26b-a4b-it', apiKey: 'test-key-only', limits: { rpd: 0 } };
+        await chrome.storage.local.set({ profile: { ...s.profile, answers: [], experience: [{ title: 'Engineer', company: 'Acme', current: true, description: 'Built a Python forecasting project.' }] }, settings: { ...s.settings, llm, aiCheck: false, aiAnswer: true, autoNext: false } });
+        await chrome.storage.local.remove(['gemmaUsage', '__testNanoReply']);
+      }, saved);
+      // Start the offscreen document while the cap is closed, then simulate Google and Nano locally.
+      const ping = await ext.evaluate(() => chrome.runtime.sendMessage({ type: 'jc:llm-test' }));
+      assert.equal(ping.ok, false);
+      client = await context.newCDPSession(ext);
+      const targets = (await client.send('Target.getTargets')).targetInfos;
+      const target = targets.find((t) => t.url === `chrome-extension://${extId}/offscreen/nano.html`);
+      assert.ok(target);
+      session = (await client.send('Target.attachToTarget', { targetId: target.targetId, flatten: false })).sessionId;
+      let sequence = 0;
+      evaluateOffscreen = (expression) => new Promise((resolve, reject) => {
+        const id = ++sequence;
+        const listener = ({ sessionId, message }) => {
+          if (sessionId !== session) return;
+          const r = JSON.parse(message);
+          if (r.id !== id) return;
+          clearTimeout(timer);
+          client.off('Target.receivedMessageFromTarget', listener);
+          if (r.error || r.result?.exceptionDetails) reject(new Error(JSON.stringify(r)));
+          else resolve(r.result.result.value);
+        };
+        const timer = setTimeout(() => { client.off('Target.receivedMessageFromTarget', listener); reject(new Error('offscreen test timed out')); }, 10000);
+        client.on('Target.receivedMessageFromTarget', listener);
+        client.send('Target.sendMessageToTarget', { sessionId: session, message: JSON.stringify({ id, method: 'Runtime.evaluate', params: { expression, returnByValue: true } }) }).catch((e) => { clearTimeout(timer); client.off('Target.receivedMessageFromTarget', listener); reject(e); });
+      });
+      await evaluateOffscreen(`globalThis.retryOriginalFetch = fetch; globalThis.retryOriginalNano = Object.getOwnPropertyDescriptor(globalThis, 'LanguageModel'); globalThis.retryCalls = [];
+        globalThis.questionsForRetry = prompt => JSON.parse(prompt.split('Questions:\\n').at(-1));
+        Object.defineProperty(globalThis, 'LanguageModel', { configurable: true, value: { availability: async () => 'available', create: async () => ({ prompt: async (text) => { const qs = questionsForRetry(text); retryCalls.push({ provider: 'nano', questions: qs.map(q => q.question) }); return JSON.stringify({ answers: Object.fromEntries(qs.map(q => [q.id, q.question.includes('Python') ? 'I built a Python forecasting project.' : 'ASK_ME'])) }); }, destroy() {} }) } });
+        globalThis.fetch = async (url, init) => { const qs = questionsForRetry(JSON.parse(init.body).contents[0].parts[0].text); retryCalls.push({ provider: url.includes('31b') ? '31b' : '26b', questions: qs.map(q => q.question) }); if (url.includes('26b')) return new Response(JSON.stringify({ error: { message: 'Temporarily overloaded' } }), { status: 503 }); return new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: JSON.stringify({ answers: Object.fromEntries(qs.map(q => [q.id, 'Yes, I can commute.'])) }) }] } }], usageMetadata: { promptTokenCount: 100, candidatesTokenCount: 10, totalTokenCount: 110 } }), { status: 200 }); }; 'ready'`);
+      await ext.evaluate(async () => { const { settings } = await chrome.storage.local.get('settings'); await chrome.storage.local.set({ settings: { ...settings, llm: { ...settings.llm, limits: { rpd: 10 } } } }); });
+      page = await open('https://www.ziprecruiter.com/jobs/v2/test-ai-retry');
+      const tabId = await ext.evaluate(async (url) => (await chrome.tabs.query({ url }))[0].id, page.url());
+      panel = await context.newPage();
+      await panel.goto(`chrome-extension://${extId}/popup/popup.html?panel=1&tab=${tabId}`);
+      await panel.waitForFunction(() => document.getElementById('page-type').textContent !== '…');
+      assert.equal(await panel.locator('#ask').isVisible(), false);
+      await page.click('#oneclick');
+      await panel.waitForSelector('#ask:not([hidden])', { timeout: 30000 });
+      await panel.waitForFunction(() => /Retried technical failures with Gemini Nano/.test(document.getElementById('ask-status').textContent), null, { timeout: 30000 });
+      assert.match(await panel.textContent('#ask-status'), /503/);
+      assert.equal(await page.inputValue('#s6'), 'I built a Python forecasting project.');
+      assert.equal(await page.inputValue('#s5'), '');
+      assert.match(await panel.textContent('#ask-count'), /1 AI-eligible/);
+      // Headless Chrome has no built-in model; the fixture simulates its availability.
+      await panel.evaluate(async () => { nanoAvailability = 'available'; await refreshAsk(true); });
+      await panel.selectOption('#ask-model', 'nano');
+      await panel.click('#btn-ask-local');
+      await panel.waitForFunction(() => /Needs your input/.test(document.getElementById('ask-status').textContent) && !document.getElementById('btn-ask-local').disabled);
+      assert.equal(await page.inputValue('#s5'), '', 'ASK_ME remains for the applicant');
+      await panel.selectOption('#ask-model', 'gemma:gemma-4-31b-it');
+      await panel.click('#btn-ask-local');
+      await page.waitForFunction(() => document.getElementById('s5').value === 'Yes, I can commute.', null, { timeout: 20000 });
+      await panel.waitForFunction(() => /No AI-eligible questions|0 AI-eligible/.test(document.getElementById('ask-count').textContent));
+      const calls = await evaluateOffscreen('retryCalls');
+      assert.deepEqual(calls.map((c) => c.provider), ['26b', 'nano', 'nano', '31b']);
+      assert.equal(calls[2].questions.length, 1);
+      assert.equal(calls[3].questions.length, 1);
+      assert.match(calls[3].questions[0], /San Mateo/);
+      const result = await ext.evaluate(async () => chrome.storage.local.get(['settings', 'gemmaUsage']));
+      assert.equal(result.settings.llm.model, 'gemma-4-26b-a4b-it', 'one-off retry preserves the default model');
+      assert.equal(result.gemmaUsage['gemma-4-26b-a4b-it'].requests, 1);
+      assert.equal(result.gemmaUsage['gemma-4-31b-it'].requests, 1);
+      assert.equal(await page.evaluate(() => window.__submitted), false);
+    } finally {
+      if (evaluateOffscreen) await evaluateOffscreen('globalThis.fetch = retryOriginalFetch; if (retryOriginalNano) Object.defineProperty(globalThis, "LanguageModel", retryOriginalNano); else delete globalThis.LanguageModel; delete globalThis.retryCalls; if (session) { session.destroy(); session = null; } true').catch(() => {});
+      if (session) await client.send('Target.detachFromTarget', { sessionId: session }).catch(() => {});
+      if (client) await client.detach().catch(() => {});
+      if (panel) await panel.close();
+      if (page) await page.close();
+      await ext.evaluate(async (s) => {
+        await chrome.storage.local.set({ profile: s.profile, settings: s.settings || {} });
+        for (const key of ['gemmaUsage', '__testNanoReply']) if (s[key] === undefined) await chrome.storage.local.remove(key); else await chrome.storage.local.set({ [key]: s[key] });
+      }, saved);
+    }
   });
 
   await check('on-device AI answers open questions by itself (never salary), and the page then waits for you', async () => {

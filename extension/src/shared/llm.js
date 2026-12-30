@@ -60,6 +60,13 @@
     return cfg;
   }
 
+  /** Retain the last explicitly configured Gemma account for one-off, quota-tracked retries. */
+  function gemmaConfig(settings) {
+    const selected = normalizeConfig(settings && settings.llm);
+    const config = selected && selected.provider === 'gemma' ? selected : normalizeConfig(settings && settings.gemmaRetry);
+    return config && config.provider === 'gemma' && !problem(config) ? config : null;
+  }
+
   /** -> { url, init } for one request. `attempt` 0 asks for strict JSON-schema output, 1 plain JSON, 2 free text. */
   function buildRequest(cfg, prompt, schema, attempt) {
     cfg = normalizeConfig(cfg);
@@ -199,6 +206,6 @@
     };
   }
 
-  JC.llm = { PROVIDERS, PRESETS, GEMMA_MODELS, GOOGLE_API, normalizeConfig, buildRequest, readResponse, completer, problem };
+  JC.llm = { PROVIDERS, PRESETS, GEMMA_MODELS, GOOGLE_API, normalizeConfig, gemmaConfig, buildRequest, readResponse, completer, problem };
   if (typeof module !== 'undefined' && module.exports) module.exports = JC.llm;
 })(typeof globalThis !== 'undefined' ? globalThis : self);

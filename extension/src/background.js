@@ -431,7 +431,9 @@ chrome.tabs.onUpdated.addListener((tabId, info, tab) => {
 // address is often the real application link, so keep it, reported as detect().flashedTabs.
 const flashedTabs = new Map(); // openerTabId -> [{ url, openedAt, closedAt }]
 chrome.tabs.onRemoved.addListener((tabId) => {
-  chrome.storage.session.remove('fill:' + tabId).catch(() => {});
+  chrome.storage.session.remove(['fill:' + tabId, 'ai-answer:' + tabId]).catch(() => {});
+  aiAnswerPending.delete(tabId);
+  aiAnswerActive.delete(tabId);
   verified.delete(tabId);
   // Apply one by one: closing the employer tab without submitting skips that job.
   queuesReady.then(() => {
@@ -631,8 +633,8 @@ async function llmConfig() {
  * Run an AI task (src/shared/ai-tasks.js) on the chosen model. Nano, Ollama and tracked Gemma run
  * in the offscreen page; other HTTP providers run here. Tests can store a canned Nano reply.
  */
-async function runAI(kind, args) {
-  const cfg = await llmConfig();
+async function runAI(kind, args, selectedConfig, oneOffGemma = false) {
+  const cfg = selectedConfig || await llmConfig();
   const { __testNanoReply } = await chrome.storage.local.get('__testNanoReply');
   args = Object.assign({ testReply: __testNanoReply }, args);
   if (cfg.provider === 'rules' && !args.testReply) {
@@ -642,7 +644,7 @@ async function runAI(kind, args) {
   }
   if (cfg.provider === 'nano' || cfg.provider === 'ollama' || cfg.provider === 'gemma' || args.testReply) {
     await ensureOffscreen();
-    return chrome.runtime.sendMessage({ target: 'offscreen', type: 'jc:ai', kind, args, config: ['ollama', 'gemma'].includes(cfg.provider) ? cfg : undefined });
+    return chrome.runtime.sendMessage({ target: 'offscreen', type: 'jc:ai', kind, args, config: ['ollama', 'gemma'].includes(cfg.provider) ? cfg : undefined, oneOffGemma });
   }
   try {
     return await self.JC.aiTasks[kind](Object.assign({ batch: 8, small: false }, args), self.JC.llm.completer(cfg));
@@ -725,30 +727,136 @@ function aiVerify(tabId, items) {
 
 // Unanswered questions after autofill: drafted by the on-device AI from the profile and resume only.
 // Sensitive ones (EEO, signatures, salary, criminal history, IDs) are never answered automatically.
-const aiAnswerPending = new Map(); // tabId -> Promise<{ answered }>
-async function aiAnswer(tabId, needsInput) {
-  await aiQueue.catch(() => {}); // after the on-device check
-  const { settings, profile, resumeText } = await chrome.storage.local.get(['settings', 'profile', 'resumeText']);
-  if ((settings && (settings.aiAnswer === false || settings.llm?.provider === 'rules')) || !profile) return { answered: 0 };
-  const questions = self.JC.ask.autoQuestionsFrom(needsInput).slice(0, 12);
-  if (!questions.length) return { answered: 0 };
-  const t0 = Date.now();
-  let res;
+const aiAnswerPending = new Map(); // tabId -> most recent answer attempt (also used by auto-continue)
+const aiAnswerActive = new Set();
+const answerKey = (tabId) => 'ai-answer:' + tabId;
+
+async function answerConfig(choice, settings) {
+  if (choice === 'nano') return { provider: 'nano' };
+  if (typeof choice === 'string' && choice.startsWith('gemma:')) {
+    const model = choice.slice(6);
+    const saved = self.JC.llm.gemmaConfig(settings);
+    if (!saved || !self.JC.llm.GEMMA_MODELS.includes(model)) throw new Error('Configure a free Gemma API key in Settings first.');
+    return { ...saved, model };
+  }
+  if (!choice || choice === 'selected') return llmConfig();
+  throw new Error('Unknown retry model.');
+}
+
+async function openAnswerFields(tabId, expectedUrl) {
+  const tab = await chrome.tabs.get(tabId).catch(() => null);
+  if (!tab || (expectedUrl && tab.url !== expectedUrl)) return null;
+  const key = 'fill:' + tabId;
+  const stored = (await chrome.storage.session.get(key).catch(() => ({})))[key];
+  const scan = await runCommand(tabId, 'scanForm', {}, 'popup');
+  if (!scan || !scan.ok) throw new Error((scan && scan.error) || 'Could not read the application.');
+  const current = await chrome.tabs.get(tabId).catch(() => null);
+  if (!current || current.url !== tab.url) return null;
+  return { url: tab.url, fields: self.JC.ask.mergeOpenFields(scan.fields, stored && stored.url === tab.url ? stored.needsInput : []) };
+}
+
+async function nanoReady() {
   try {
-    const job = await jobFor(tabId);
-    res = await runAI('answer', { questions, job, profile: self.JC.normalizeProfile(profile), resumeText });
+    await ensureOffscreen();
+    const result = await chrome.runtime.sendMessage({ target: 'offscreen', type: 'jc:nano-availability' });
+    return result && result.availability === 'available';
+  } catch (_) {
+    return false;
+  }
+}
+
+function startAnswer(tabId, options = {}) {
+  if (aiAnswerActive.has(tabId)) return options.manual ? Promise.resolve({ ok: false, error: 'An AI answer attempt is already running on this tab.' }) : aiAnswerPending.get(tabId);
+  if (!options.manual && !self.JC.ask.autoQuestionsFrom(options.needsInput || []).length) {
+    const done = Promise.resolve({ ok: true, answered: 0 });
+    aiAnswerPending.set(tabId, done);
+    return done;
+  }
+  aiAnswerActive.add(tabId);
+  const pending = answerOpen(tabId, options).catch(async (e) => {
+    const error = String(e.message || e);
+    debugAdd(tabId, { type: 'extension-step', detail: { step: 'AI answering failed', reason: error } });
+    const tab = await chrome.tabs.get(tabId).catch(() => null);
+    if (tab && (!options.url || tab.url === options.url)) await chrome.storage.session.set({ [answerKey(tabId)]: { url: tab.url, at: Date.now(), status: 'done', problems: [error], requested: 0, filledCount: 0 } }).catch(() => {});
+    return { ok: false, answered: 0, error };
+  }).finally(() => aiAnswerActive.delete(tabId));
+  aiAnswerPending.set(tabId, pending);
+  return pending;
+}
+
+async function answerOpen(tabId, { manual = false, needsInput, url, choice = 'selected' } = {}) {
+  const { settings, profile, resumeText } = await chrome.storage.local.get(['settings', 'profile', 'resumeText']);
+  if (!profile) return { ok: false, answered: 0, error: 'Add your profile in options first.' };
+  if (!manual && (settings && (settings.aiAnswer === false || settings.llm?.provider === 'rules'))) return { ok: true, answered: 0 };
+  const cfg = await answerConfig(choice, settings);
+  if (!cfg || cfg.provider === 'rules') return { ok: false, answered: 0, error: 'Select an AI model first.' };
+  const key = answerKey(tabId);
+  const initial = await openAnswerFields(tabId, url);
+  if (!initial) return { ok: false, answered: 0, error: 'The application changed. Retry on the current page.' };
+  url = initial.url;
+  const restricted = needsInput && new Set(needsInput.map((f) => f.ref));
+  let questions = self.JC.ask.autoQuestionsFrom(initial.fields).filter((q) => !restricted || restricted.has(q.id));
+  if (!manual) questions = questions.slice(0, 12);
+  if (!questions.length) return { ok: true, answered: 0, requested: 0, filledCount: 0, askMe: [], problems: [] };
+  const t0 = Date.now();
+  const base = { url, at: t0, provider: cfg.provider, model: cfg.model || cfg.provider, requested: questions.length, questionIds: questions.map((q) => q.id) };
+  const publish = async (state) => {
+    const page = await chrome.tabs.get(tabId).catch(() => null);
+    if (page && page.url === url) await chrome.storage.session.set({ [key]: { ...base, ...state } }).catch(() => {});
+  };
+  await publish({ status: 'running' });
+  await aiQueue.catch(() => {});
+  const result = { ok: true, requested: questions.length, drafted: 0, answered: 0, filledCount: 0, askMe: [], problems: [], fallback: '' };
+  try {
+    const fresh = await openAnswerFields(tabId, url);
+    if (!fresh) throw new Error('The application changed while waiting. Retry on the current page.');
+    const eligible = new Set(self.JC.ask.autoQuestionsFrom(fresh.fields).map((q) => q.id));
+    questions = questions.filter((q) => eligible.has(q.id));
+    const job = questions.length && await jobFor(tabId);
+    const run = async (group, config, oneOff = false) => {
+      if (!group.length) return { ok: true, overrides: {}, askMe: [], askMeIds: [], failedIds: [], problems: [] };
+      try {
+        const res = await runAI('answer', { questions: group, job, profile: self.JC.normalizeProfile(profile), resumeText }, config, oneOff);
+        return res && res.ok ? res : { overrides: {}, askMe: [], failedIds: group.map((q) => q.id), problems: [(res && res.error) || 'No reply from the model.'] };
+      } catch (e) {
+        return { overrides: {}, askMe: [], failedIds: group.map((q) => q.id), problems: [String(e.message || e)] };
+      }
+    };
+    const oneOff = typeof choice === 'string' && choice.startsWith('gemma:');
+    const primary = await run(questions, cfg, oneOff);
+    let overrides = primary.overrides || {};
+    result.askMe = [...(primary.askMe || [])];
+    result.problems = [...(primary.problems || [])];
+    // An explicit ASK_ME means the profile does not establish an answer. Only retry technical
+    // failures automatically, and only with Nano already available (no download or paid request).
+    const failed = new Set(primary.failedIds || []);
+    if (!manual && cfg.provider !== 'nano' && failed.size && await nanoReady()) {
+      const retry = questions.filter((q) => failed.has(q.id));
+      result.fallback = 'Gemini Nano';
+      await publish({ status: 'running', fallback: result.fallback, problems: result.problems });
+      const extra = await run(retry, { provider: 'nano' });
+      overrides = { ...overrides, ...(extra.overrides || {}) };
+      result.askMe.push(...(extra.askMe || []));
+      result.problems.push(...(extra.problems || []));
+    }
+    result.drafted = Object.keys(overrides).length;
+    const beforeFill = await openAnswerFields(tabId, url);
+    if (!beforeFill) throw new Error('The application changed before answers could be filled.');
+    const current = new Set(self.JC.ask.autoQuestionsFrom(beforeFill.fields).map((q) => q.id));
+    overrides = Object.fromEntries(Object.entries(overrides).filter(([id]) => current.has(id)));
+    if (Object.keys(overrides).length) {
+      const fill = await runCommand(tabId, 'autofill', { overrides, overrideSource: 'ai', aiPass: true }, 'popup');
+      result.answered = result.filledCount = (fill && fill.filledCount) || 0;
+      if (!fill || !fill.ok) result.problems.push((fill && fill.error) || 'Could not fill the answers.');
+    }
   } catch (e) {
-    res = { ok: false, error: String(e.message || e) };
+    result.problems.push(String(e.message || e));
   }
-  if (!res || !res.ok) {
-    debugAdd(tabId, { type: 'extension-step', detail: { step: 'AI did not answer the open questions', reason: ((res && res.error) || 'no reply').slice(0, 200) } });
-    return { answered: 0 };
-  }
-  const n = Object.keys(res.overrides || {}).length;
-  debugAdd(tabId, { type: 'extension-step', detail: { step: `AI drafted ${n} of ${questions.length} open answer${questions.length === 1 ? '' : 's'}`, ms: Date.now() - t0, askMe: (res.askMe || []).slice(0, 8), problems: (res.problems || []).slice(0, 3) } });
-  if (!n) return { answered: 0 };
-  await runCommand(tabId, 'autofill', { overrides: res.overrides, overrideSource: 'ai', aiPass: true }, 'popup').catch(() => null);
-  return { answered: n };
+  result.askMe = [...new Set(result.askMe)];
+  result.problems = [...new Set(result.problems)];
+  debugAdd(tabId, { type: 'extension-step', detail: { step: `AI drafted ${result.drafted} of ${result.requested} open answer${result.requested === 1 ? '' : 's'}`, filled: result.filledCount, ms: Date.now() - t0, askMe: result.askMe.slice(0, 8), problems: result.problems.slice(0, 3), fallback: result.fallback || undefined } });
+  await publish({ status: 'done', ...result });
+  return result;
 }
 
 async function runCommand(tabId, cmd, payload, origin) {
@@ -784,29 +892,36 @@ async function runCommand(tabId, cmd, payload, origin) {
     const tab = await chrome.tabs.get(tabId).catch(() => ({}));
     debugAdd(tabId, { type: 'autofill', url: tab.url, from: origin, ok: out.ok, error: out.error, filled: out.filledCount, needsInput: (out.needsInput || []).map((f) => `${(f.label || '').slice(0, 80)} (${f.reason})`).slice(0, 30), corrected: (out.corrected || []).map((c) => c.label), parseWaitMs: out.parseWaitMs });
     if (out.review && out.review.length) aiCheck(tabId, out.review); // runs on its own, after the reply
-    if (out.verify && out.verify.length) aiVerify(tabId, out.verify);
+    if (!payload.aiPass && out.verify && out.verify.length) aiVerify(tabId, out.verify);
     delete out.review;
     delete out.verify;
-    // Questions left open: the on-device AI drafts answers by itself (not for its own pass).
-    if (!payload.aiPass && out.ok && origin !== 'bridge') aiAnswerPending.set(tabId, aiAnswer(tabId, out.needsInput || []));
     // The side panel shows what was filled with what (values stay inside the extension).
-    const prevFlags = ((await chrome.storage.session.get('fill:' + tabId).catch(() => ({})))['fill:' + tabId] || {}).flags || {};
+    const previous = (await chrome.storage.session.get('fill:' + tabId).catch(() => ({})))['fill:' + tabId];
+    const samePage = previous && previous.url === tab.url;
+    const prior = payload.aiPass && samePage ? previous : null;
+    const previousFlags = samePage ? previous.flags || {} : {};
+    const filledNow = out.filled || [];
+    const needNow = out.needsInput || [];
+    const changed = new Set([...filledNow, ...needNow].map((f) => f.selector).filter(Boolean));
+    const filled = [...(prior ? (prior.filled || []).filter((f) => !changed.has(f.selector)) : []), ...filledNow];
+    const needsInput = [...(prior ? (prior.needsInput || []).filter((f) => !changed.has(f.selector)) : []), ...needNow];
     await chrome.storage.session
       .set({
         ['fill:' + tabId]: {
           at: Date.now(),
           url: tab.url,
-          filled: (out.filled || []).slice(0, 120),
-          needsInput: (out.needsInput || []).slice(0, 60).map((f) => ({ label: f.label, reason: f.reason, selector: f.selector, required: f.required, suggested: f.suggested && String(f.suggested).slice(0, 120) })),
-          corrected: out.corrected || [],
+          filled: filled.slice(0, 120),
+          needsInput: needsInput.slice(0, 60).map((f) => ({ ...f, options: (f.options || []).slice(0, 50), suggested: f.suggested && String(f.suggested).slice(0, 120) })),
+          corrected: [...(prior ? prior.corrected || [] : []), ...(out.corrected || [])],
           // Keep earlier flags only for fields still in this fill (a new page or step starts clean).
           flags: (() => {
-            const keep = new Set((out.filled || []).map((f) => f.selector));
-            return Object.fromEntries(Object.entries(prevFlags).filter(([sel]) => keep.has(sel)));
+            const keep = new Set(filled.map((f) => f.selector));
+            return Object.fromEntries(Object.entries(previousFlags).filter(([sel]) => keep.has(sel)));
           })(),
         },
       })
       .catch(() => {});
+    if (!payload.aiPass && out.ok && origin !== 'bridge') startAnswer(tabId, { needsInput: out.needsInput || [], url: tab.url });
     // Never return profile values to the page bridge.
     if (origin === 'bridge') out.filled = (out.filled || []).map((f) => Object.assign({}, f, { value: undefined }));
   } else if (out && out.ok === false && out.error) {
@@ -866,8 +981,9 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     if (msg.type === 'jc:ai-heartbeat' && fromExt) return { ok: true };
     if (fromExt && sender.url === chrome.runtime.getURL('offscreen/nano.html')) {
       if (msg.type === 'jc:gemma-reserve') {
-        const current = await llmConfig();
-        if (current.provider !== 'gemma' || current.model !== msg.model || current.apiKey !== msg.apiKey) throw new Error('Gemma settings changed. Retry with the selected model.');
+        const { settings } = await chrome.storage.local.get('settings');
+        const current = msg.oneOffGemma ? self.JC.llm.gemmaConfig(settings) : await llmConfig();
+        if (!current || current.provider !== 'gemma' || (!msg.oneOffGemma && current.model !== msg.model) || !self.JC.llm.GEMMA_MODELS.includes(msg.model) || current.apiKey !== msg.apiKey) throw new Error('Gemma settings changed. Retry with the selected model.');
         const reservation = await gemmaTracker.reserveTokens(msg.model, msg.tokens, current.limits);
         return { ok: true, reservation };
       }
@@ -879,7 +995,14 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     if (msg.type === 'jc:settings-patch' && fromExt) {
       const write = settingsWrites.then(async () => {
         const { settings } = await chrome.storage.local.get('settings');
-        await chrome.storage.local.set({ settings: { ...settings, ...msg.patch } });
+        const next = { ...settings, ...msg.patch };
+        if (msg.patch.llm) {
+          const selected = self.JC.llm.normalizeConfig(msg.patch.llm);
+          const previous = self.JC.llm.normalizeConfig(settings && settings.llm);
+          if (selected && selected.provider === 'gemma') next.gemmaRetry = selected;
+          else if (previous && previous.provider === 'gemma') next.gemmaRetry = previous;
+        }
+        await chrome.storage.local.set({ settings: next });
         return { ok: true };
       });
       settingsWrites = write.catch(() => {});
@@ -1028,18 +1151,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     if (msg.type === 'jc:popup' && fromExt) {
       return runCommand(msg.tabId, msg.cmd, msg.payload, 'popup');
     }
-    if (msg.type === 'jc:ai-answer-open' && fromExt) {
-      const { profile, resumeText } = await chrome.storage.local.get(['profile', 'resumeText']);
-      if (!profile) return { ok: false, error: 'Add your profile in options first.' };
-      const scan = await runCommand(msg.tabId, 'scanForm', {}, 'popup');
-      const questions = self.JC.ask.autoQuestionsFrom(scan.fields || []);
-      const job = await jobFor(msg.tabId);
-      const res = await runAI('answer', { questions, job, profile: self.JC.normalizeProfile(profile), resumeText });
-      if (!res || !res.ok) return res || { ok: false, error: 'No reply from the model.' };
-      const answered = Object.keys(res.overrides || {}).length;
-      const fill = answered ? await runCommand(msg.tabId, 'autofill', { overrides: res.overrides, overrideSource: 'ai', aiPass: true }, 'popup') : null;
-      return { ok: true, answered, filledCount: (fill && fill.filledCount) || 0, askMe: res.askMe, problems: res.problems };
-    }
+    if (msg.type === 'jc:ai-answer-open' && fromExt) return startAnswer(msg.tabId, { manual: true, choice: msg.choice || 'selected' });
     return { ok: false, error: 'unknown message' };
   })()
     .then(sendResponse)

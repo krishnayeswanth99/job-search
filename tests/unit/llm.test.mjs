@@ -58,3 +58,10 @@ test('native Ollama sends constrained JSON with a limited context and disabled t
   assert.match(L.problem({ provider: 'ollama', model: 'qwen:cloud' }), /local model/);
   assert.throws(() => L.readResponse(cfg, { done_reason: 'length', message: { content: '{' } }), /output limit/);
 });
+
+test('Gemma retry uses only an explicitly configured tracked free account', () => {
+  const config = { provider: 'gemma', model: L.GEMMA_MODELS[0], apiKey: 'test-only', limits: { rpd: 3 } };
+  assert.equal(L.gemmaConfig({ llm: { provider: 'nano' }, gemmaRetry: config }).model, L.GEMMA_MODELS[0]);
+  assert.equal(L.gemmaConfig({ llm: { provider: 'gemma', model: L.GEMMA_MODELS[1], apiKey: '' }, gemmaRetry: config }), null, 'clearing current key cannot resurrect an old account');
+  assert.equal(L.gemmaConfig({ llm: { provider: 'openai', model: 'paid-model', apiKey: 'x' } }), null);
+});

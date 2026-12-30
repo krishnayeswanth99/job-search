@@ -31,10 +31,30 @@
       </div>
       <button id="btn-follow" hidden>Go to application</button>
       <button id="btn-autofill" class="primary">Autofill this application</button>
+      <button id="btn-questions">Questions &amp; AI answers</button>
       <button id="btn-next" hidden>Next step (Next / Continue; never Submit)</button>
       <button id="btn-tailor" hidden>Prepare resume or cover letter</button>
       <button id="btn-jobs">Find jobs on this tab</button>
       <button id="btn-job">Read this job posting</button>
+    </section>
+
+    <section id="ask" class="card" hidden>
+      <div class="row"><strong>Questions left</strong><span id="ask-count" class="muted"></span></div>
+      <div class="row ask-controls">
+        <select id="ask-model" aria-label="Model to use for unanswered questions"></select>
+        <button id="btn-ask-local" class="small primary">Answer / retry</button>
+      </div>
+      <div id="ask-local-note" class="muted small-text"></div>
+      <div id="ask-status" class="small-text" role="status" aria-live="polite"></div>
+      <button id="btn-ask-refresh" class="small">Refresh questions</button>
+      <p class="muted small-text">You can also copy a prompt to Claude or ChatGPT and paste the reply here.</p>
+      <div class="buttons-row">
+        <button id="btn-ask-copy" class="small">Copy prompt</button>
+        <button id="btn-ask-claude" class="small">Open Claude</button>
+        <button id="btn-ask-gpt" class="small">Open ChatGPT</button>
+      </div>
+      <textarea id="ask-reply" rows="3" placeholder="Paste the reply here ({&quot;answers&quot;: …})"></textarea>
+      <button id="btn-ask-fill" class="small primary">Fill answers</button>
     </section>
 
     <section id="live" class="card" hidden>
@@ -43,21 +63,6 @@
       <div id="live-needs"></div>
       <details id="live-filled-box" open><summary class="small-text">Filled <span id="live-filled-count"></span></summary><div id="live-filled"></div></details>
       <details id="live-steps-box"><summary class="small-text">Recent steps</summary><ol id="live-steps" class="plain small-text"></ol></details>
-    </section>
-
-    <section id="ask" class="card" hidden>
-      <div class="row"><strong>Questions left</strong><span id="ask-count" class="muted"></span></div>
-      <p class="muted small-text">Get answers from Claude or ChatGPT (works with Claude Pro / ChatGPT Plus, no API): copy the prompt, paste it in a chat, then paste the reply below.</p>
-      <button id="btn-ask-local" class="small" hidden>Answer with on-device AI (free, private)</button>
-      <div id="ask-local-note" class="muted small-text"></div>
-      <div class="buttons-row">
-        <button id="btn-ask-copy" class="small">Copy prompt</button>
-        <button id="btn-ask-claude" class="small">Open Claude</button>
-        <button id="btn-ask-gpt" class="small">Open ChatGPT</button>
-      </div>
-      <textarea id="ask-reply" rows="3" placeholder="Paste the reply here ({&quot;answers&quot;: …})"></textarea>
-      <button id="btn-ask-fill" class="small primary">Fill answers</button>
-      <div id="ask-status" class="small-text"></div>
     </section>
 
     <section id="result" class="card" hidden>

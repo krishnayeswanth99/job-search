@@ -102,3 +102,47 @@ test('generic choice wording does not expose demographic options to an AI model'
   ]);
   assert.deepEqual([...qs.map((q) => q.id)], ['three']);
 });
+
+test('retry scans keep discovered dropdown choices only for the same still-open field', () => {
+  const current = [{ ref: 'jc-a-99', label: 'Which office?', type: 'listbox', required: true, hasValue: false }, { ref: 'jc-a-100', label: 'Choice', type: 'select', hasValue: true }];
+  const prior = [{ ref: 'jc-a-99', label: 'Which office?', type: 'listbox', reason: 'custom dropdown: no matching option found (options seen: San Francisco (CA) | New York (NY))' }, { ref: 'jc-a-100', label: 'Choice', type: 'select', options: ['A', 'B'] }];
+  const merged = JC.ask.mergeOpenFields(current, prior);
+  const questions = JC.ask.autoQuestionsFrom(merged);
+  assert.equal(questions.length, 1);
+  assert.deepEqual([...questions[0].options], ['San Francisco (CA)', 'New York (NY)']);
+  assert.equal(JC.ask.mergeOpenFields([{ ...current[0], label: 'Different question' }], prior)[0].options, undefined);
+});
+
+test('AI answer tasks distinguish explicit user-input requests from failed or invalid answers', async () => {
+  const J = loadJC(['shared/config.js', 'shared/profile-schema.js', 'shared/field-rules.js', 'shared/ask-prompt.js', 'shared/ai-tasks.js']);
+  const questions = [{ id: 'jc-1', label: 'Favorite fruit', options: [] }, { id: 'jc-2', label: 'Experience?', options: ['Yes', 'No'] }, { id: 'jc-3', label: 'Why this role?', options: [] }];
+  let calls = 0;
+  const result = await J.aiTasks.answer({ questions, profile: J.normalizeProfile({}), batch: 2 }, async () => {
+    if (++calls === 2) throw new Error('503 temporarily overloaded');
+    return JSON.stringify({ answers: { 'jc-1': 'ASK_ME', 'jc-2': 'Maybe' } });
+  });
+  assert.deepEqual([...result.askMeIds], ['jc-1']);
+  assert.deepEqual([...result.failedIds], ['jc-2', 'jc-3']);
+  assert.match(result.problems[0], /503/);
+});
+
+test('provider overload stops further hosted batches and leaves the questions eligible for retry', async () => {
+  const J = loadJC(['shared/config.js', 'shared/profile-schema.js', 'shared/field-rules.js', 'shared/ask-prompt.js', 'shared/ai-tasks.js']);
+  const questions = Array.from({ length: 6 }, (_, i) => ({ id: `jc-${i}`, label: `Question ${i}`, options: [] }));
+  let requests = 0;
+  const result = await J.aiTasks.answer({ questions, profile: J.normalizeProfile({}), batch: 2 }, async () => {
+    requests++;
+    throw new Error('503 high demand');
+  });
+  assert.equal(requests, 1);
+  assert.equal(result.failedIds.length, 6);
+});
+
+
+test('pasted answers cannot fill fields outside the current question set', () => {
+  const reply = JSON.stringify({ answers: { 'jc-a-2': 'Valid answer', 'jc-old-ref': 'Stale answer', 'jc-a-1': 'Unasked answer' } });
+  const r = JC.ask.parseReply(reply, [{ id: 'jc-a-2', label: 'Why this role?' }]);
+  assert.deepEqual({ ...r.overrides }, { 'jc-a-2': 'Valid answer' });
+  assert.deepEqual([...r.unknown], ['jc-old-ref', 'jc-a-1']);
+  assert.equal(Object.keys(JC.ask.parseReply(reply, []).overrides).length, 0);
+});

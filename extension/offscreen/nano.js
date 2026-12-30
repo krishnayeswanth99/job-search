@@ -38,15 +38,20 @@ async function nanoComplete(prompt, schema) {
 
 let taskQueue = Promise.resolve();
 chrome.runtime.onMessage.addListener((msg, sender, reply) => {
-  if (!msg || msg.target !== 'offscreen' || msg.type !== 'jc:ai') return;
+  if (!msg || msg.target !== 'offscreen' || !['jc:ai', 'jc:nano-availability'].includes(msg.type)) return;
   if (sender.id !== chrome.runtime.id || (sender.tab && !String(sender.url || '').startsWith(chrome.runtime.getURL('')))) return;
+  if (msg.type === 'jc:nano-availability') {
+    if (typeof LanguageModel === 'undefined') { reply({ availability: 'unavailable' }); return; }
+    LanguageModel.availability(LANG).then((availability) => reply({ availability })).catch(() => reply({ availability: 'unavailable' }));
+    return true;
+  }
   const task = JC.aiTasks[msg.kind];
   if (!task) return reply({ ok: false, error: 'unknown task ' + msg.kind });
   const config = msg.config;
   const guardedTracker = {
     async reserve(model, body) {
       // Offscreen documents only have the runtime extension API. The service worker owns storage.
-      const r = await chrome.runtime.sendMessage({ type: 'jc:gemma-reserve', model, apiKey: config.apiKey, tokens: JC.gemmaUsage.estimateInput(body) });
+      const r = await chrome.runtime.sendMessage({ type: 'jc:gemma-reserve', model, apiKey: config.apiKey, oneOffGemma: msg.oneOffGemma === true, tokens: JC.gemmaUsage.estimateInput(body) });
       if (!r || !r.ok) throw new Error((r && r.error) || 'Could not reserve Gemma usage.');
       return r.reservation;
     },

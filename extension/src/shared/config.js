@@ -7,7 +7,7 @@
 (function (root) {
   const JC = (root.JC = root.JC || {});
 
-  JC.VERSION = '0.42.0';
+  JC.VERSION = '0.42.1';
   JC.BRIDGE_CHANNEL = 'job-copilot';
 
   /**

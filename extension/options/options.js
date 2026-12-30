@@ -359,11 +359,12 @@ async function renderModel() {
   $('llm-baseUrl').value = llm.baseUrl || '';
   $('llm-model').value = llm.model || '';
   $('llm-apiKey').value = llm.apiKey || '';
-  if (llm.provider === 'gemma') {
-    $('gemma-model').value = JC.llm.GEMMA_MODELS.includes(llm.model) ? llm.model : '';
-    $('gemma-apiKey').value = llm.apiKey || '';
+  const gemma = llm.provider === 'gemma' ? llm : (settings && settings.gemmaRetry);
+  if (gemma) {
+    $('gemma-model').value = JC.llm.GEMMA_MODELS.includes(gemma.model) ? gemma.model : '';
+    $('gemma-apiKey').value = gemma.apiKey || '';
   }
-  const limits = JC.gemmaUsage.limitsOf(llm.provider === 'gemma' ? llm.limits : undefined);
+  const limits = JC.gemmaUsage.limitsOf(gemma && gemma.limits);
   for (const [key, value] of Object.entries(limits)) $(`gemma-${key}`).value = value;
   renderModelFields(llm.provider);
 }

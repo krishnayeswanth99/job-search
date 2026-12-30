@@ -21,6 +21,7 @@
       ${combo('s3', 'Are you legally authorized to work in the United States?')}
       ${combo('s4', 'Will you now, or in the future, require sponsorship for employment visa status?')}
       <label for="s5">Are you comfortable commuting to our San Mateo office?</label><textarea id="s5" required></textarea>
+      ${location.pathname.includes("test-ai-retry") ? '<label for="s6">Tell us about your Python project</label><textarea id="s6" required></textarea>' : ''}
       </form><button type="button" id="cont">Continue</button></div>`;
     const dlg = document.getElementById('dlg');
     dlg.querySelectorAll('[role="combobox"]').forEach((b) => b.addEventListener('click', () => {

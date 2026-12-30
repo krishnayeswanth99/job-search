@@ -17,9 +17,22 @@
 
   // Custom dropdowns that could not be matched report the options they showed ("options seen: a | b").
   const seenOptions = (f) => {
-    const m = String(f.reason || '').match(/options seen: ([^)]*)\)/);
+    const m = String(f.reason || '').match(/options seen: (.*)\)(?:\s*\[error:.*\])?$/);
     return m ? m[1].split(' | ').map((s) => s.trim()).filter((s) => s && !/^(select( one)?|choose|--)$/i.test(s)).slice(0, 40) : [];
   };
+
+  /** A fresh scan decides which fields still need answers. Retain the options discovered during
+   * the previous fill only for the same field and label, so retrying a custom picker keeps its choices. */
+  function mergeOpenFields(fields, previous) {
+    const byRef = new Map((previous || []).filter((f) => f && f.ref).map((f) => [f.ref, f]));
+    return (fields || []).map((f) => {
+      if (!f || f.hasValue) return f;
+      const old = byRef.get(f.ref);
+      if (!old || old.label !== f.label || old.type !== f.type) return f;
+      const options = (old.options || []).length ? old.options : seenOptions(old);
+      return Object.assign({}, f, { reason: old.reason, options: (f.options || []).length ? f.options : options });
+    });
+  }
 
   function questionsFrom(fields) {
     return (fields || [])
@@ -185,20 +198,22 @@
     const byId = new Map((questions || []).map((q) => [q.id, q]));
     const overrides = {};
     const askMe = [];
+    const askMeIds = [];
     const unknown = [];
     for (const [id, raw] of Object.entries(answers)) {
       const v = Array.isArray(raw) ? raw.join(', ') : String(raw == null ? '' : raw).trim();
-      if (byId.size && !byId.has(id) && !/^jc-/.test(id)) {
+      if (Array.isArray(questions) && !byId.has(id)) {
         unknown.push(id);
         continue;
       }
       if (!v || /^ask[_ ]?me$/i.test(v)) {
         askMe.push((byId.get(id) || { label: id }).label);
+        askMeIds.push(id);
         continue;
       }
       overrides[id] = v;
     }
-    return { overrides, askMe, unknown };
+    return { overrides, askMe, askMeIds, unknown };
   }
 
   // ------------------------------------------- on-device model (Chrome's Gemini Nano)
@@ -287,7 +302,7 @@
     return out;
   }
 
-  JC.ask = { compactJob, autoQuestionsFrom, relevantResume, questionsFrom, buildPrompt, parseReply, profileText, buildCompactPrompt, schemaFor, batches };
+  JC.ask = { compactJob, mergeOpenFields, autoQuestionsFrom, relevantResume, questionsFrom, buildPrompt, parseReply, profileText, buildCompactPrompt, schemaFor, batches };
 
   if (typeof module !== 'undefined' && module.exports) module.exports = JC;
 })(typeof globalThis !== 'undefined' ? globalThis : self);

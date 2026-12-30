@@ -137,7 +137,7 @@
           if (!profile) return { ok: false, frame: location.href, error: 'No profile saved in Job Copilot. Open the options page and import profile.json.' };
           const files = { resume: payload.files?.resume || resume, coverLetter: payload.files?.coverLetter || coverLetter };
           const st = await settings();
-          const run = () => JC.autofill.autofill({ profile, files, approvedFiles: payload.aiPass ? {} : approvedFiles, overrides: payload.overrides, overrideSource: payload.overrideSource, jobDesc: payload.jobDesc || (() => { try { return (JC.extract.job() || {}).description || ''; } catch (_) { return ''; } })(), overwrite: !!payload.overwrite, resumeText, profileWins: st.profileWins !== false });
+          const run = () => JC.autofill.autofill({ profile, files, approvedFiles: payload.aiPass ? {} : approvedFiles, overrides: payload.overrides, overrideSource: payload.overrideSource, onlyOverrides: payload.aiPass === true, jobDesc: payload.jobDesc || (() => { try { return (JC.extract.job() || {}).description || ''; } catch (_) { return ''; } })(), overwrite: !!payload.overwrite, resumeText, profileWins: st.profileWins !== false });
           const r = await (JC.learn ? JC.learn.ours(run) : run());
           return Object.assign({ ok: true }, r);
         }

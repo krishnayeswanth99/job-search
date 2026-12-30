@@ -48,6 +48,7 @@
     const A = JC.ask;
     const overrides = {};
     const askMe = [];
+    const askMeIds = [];
     const problems = [];
     // "BY_LABEL:{\"part of a label\": \"answer\"}" answers by label (tests).
     const byLabel = typeof testReply === 'string' && testReply.startsWith('BY_LABEL:') ? JSON.parse(testReply.slice(9)) : null;
@@ -62,7 +63,11 @@
         try {
           reply = await (testReply ? testComplete(testReply) : complete)(prompt, A.schemaFor(group));
         } catch (e) {
-          problems.push(String((e && e.message) || e).slice(0, 160));
+          const problem = String((e && e.message) || e).slice(0, 160);
+          problems.push(problem);
+          // A provider-wide outage or quota cap will affect subsequent batches too. Leave
+          // them pending for the retry/fallback path instead of spending more requests.
+          if (/\b(?:401|403|429|503)\b|rate limit|quota|cap reached|high demand/i.test(problem)) break;
         }
       }
       if (reply === null) continue;
@@ -76,11 +81,12 @@
           overrides[q.id] = v;
         }
         askMe.push(...parsed.askMe);
+        askMeIds.push(...parsed.askMeIds);
       } catch (_) {
         problems.push('reply was not JSON');
       }
     }
-    return { ok: true, overrides, askMe, problems };
+    return { ok: true, overrides, askMe, askMeIds, problems, failedIds: (questions || []).filter((q) => !overrides[q.id] && !askMeIds.includes(q.id)).map((q) => q.id) };
   }
 
   /**

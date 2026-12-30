@@ -252,7 +252,7 @@
     let fields = JC.fields.scan();
     const fileDone = new Set();
     let attached = false;
-    for (const f of fields.filter((x) => x.type === 'file')) {
+    for (const f of fields.filter((x) => x.type === 'file' && !opts.onlyOverrides)) {
       fileDone.add(f.ref);
       const d = JC.fields.describe(f);
       const kind = f.key === 'coverLetter' ? 'coverLetter' : f.key === 'resume' ? 'resume' : null;
@@ -272,6 +272,7 @@
     const hs = JC.sections ? JC.sections.headings() : [];
     const inSection = (f) => JC.sections && f.el && f.type !== 'file' && (!!JC.sections.kindOf(f.el, hs) || JC.sections.isSkillsBox(f));
     for (const f of fields) {
+      if (opts.onlyOverrides && (!opts.overrides || !Object.hasOwn(opts.overrides, f.ref) || f.hasValue || f.type === 'file' || R.isIdentityField(f.key, f.label))) continue;
       if (f.type === 'file' && fileDone.has(f.ref)) continue;
       if (inSection(f)) continue;
       const d = JC.fields.describe(f);
@@ -378,11 +379,12 @@
           Object.assign(d, {
             reason: `custom dropdown: ${res.partial ? `picked "${res.partial}" but no matching option in its sub-list, finish by hand` : 'no matching option found, choose by hand'}${res.seen.length ? ` (options seen: ${res.seen.slice(0, 12).join(' | ')})` : ' (no options appeared after clicking it)'}${res.error ? ` [error: ${res.error}]` : ''}`,
             suggested: r.value,
+            options: res.seen && res.seen.length ? res.seen.slice(0, 50) : d.options,
           })
         );
     }
     // Repeatable sections: Add entries and fill them from the profile's work history and schools.
-    if (JC.sections && opts.sections !== false) {
+    if (JC.sections && opts.sections !== false && !opts.onlyOverrides) {
       try {
         const sec = await JC.sections.fill(profile, { jobDesc: opts.jobDesc, resumeText: opts.resumeText });
         for (const x of sec.filled.filter((y) => y.failed)) needsInput.push({ label: x.label, selector: x.selector, type: 'text', reason: 'skills picker: ' + x.failed });

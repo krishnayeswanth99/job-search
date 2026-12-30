@@ -136,7 +136,7 @@ async function renderLive() {
   $('live-steps').replaceChildren(
     ...steps.map((e) => {
       const d = e.detail;
-      const extra = d.field ? ` (${d.field})` : d.changed && d.changed.length ? `: ${d.changed.join('; ')}` : d.required ? `: ${[].concat(d.required).join(', ')}` : d.siteErrors ? `: ${d.siteErrors.join('; ')}` : '';
+      const extra = d.field ? ` (${d.field})` : d.changed && d.changed.length ? `: ${d.changed.join('; ')}` : d.required ? `: ${[].concat(d.required).join(', ')}` : d.siteErrors ? `: ${d.siteErrors.join('; ')}` : d.reason ? `: ${d.reason}` : d.problems && d.problems.length ? `: ${d.problems.join('; ')}` : '';
       return el('li', {}, `${new Date(e.at).toLocaleTimeString()} ${d.step}${extra}`);
     })
   );
@@ -146,7 +146,11 @@ chrome.storage.onChanged.addListener((ch, area) => {
     clearTimeout(renderLive.t);
     renderLive.t = setTimeout(renderLive, 200);
   }
-  if (area === 'local' && (ch.settings || ch[globalThis.JC.gemmaUsage.STORAGE_KEY])) renderGemmaStatus();
+  if (area === 'session' && tabId && (ch['fill:' + tabId] || ch['ai-answer:' + tabId])) scheduleAskRefresh();
+  if (area === 'local' && (ch.settings || ch[globalThis.JC.gemmaUsage.STORAGE_KEY])) {
+    renderGemmaStatus();
+    if (tabId && !$('ask').hidden) scheduleAskRefresh();
+  }
 });
 
 async function renderGemmaStatus() {
@@ -219,10 +223,9 @@ async function init() {
     $('btn-follow').classList.add('primary');
     $('btn-follow').textContent = d.interstitial ? `Continue: ${d.interstitial.button}` : ext && d.apply.target ? `Go to application (${new URL(d.apply.target).hostname})` : 'Go to application';
   }
-  if (d.application) {
-    refreshAsk();
-    $('btn-next').hidden = false;
-  }
+  // Dynamic modals may appear after detect(), and automatic fills can finish after the panel opens.
+  refreshAsk();
+  if (d.application) $('btn-next').hidden = false;
   if (d.application || d.pageType === 'job') {
     $('btn-tailor').hidden = false;
     const { drafts } = await chrome.storage.local.get('drafts');
@@ -268,6 +271,7 @@ $('btn-autofill').addEventListener('click', async () => {
     el('p', { class: 'muted' }, 'Review everything before you submit. Ask Claude to answer the custom questions.')
   );
   showResult('Autofill', body, r);
+  refreshAsk(true);
 });
 
 $('btn-jobs').addEventListener('click', async () => {
@@ -333,125 +337,162 @@ $('btn-save-all').addEventListener('click', async () => {
 });
 
 // ------------------------------------------------- ask Claude / ChatGPT (no API)
-async function currentQuestions() {
-  const scan = await send('scanForm');
-  return globalThis.JC.ask.questionsFrom((scan && scan.fields) || []);
-}
-async function refreshAsk() {
-  const qs = await currentQuestions();
-  $('ask').hidden = false;
-  $('ask-count').textContent = qs.length ? `${qs.length} unanswered` : 'none left';
-  const { settings } = await chrome.storage.local.get('settings');
-  const llm = (settings && settings.llm) || { provider: 'nano' };
-  if (llm.provider === 'rules') {
-    $('btn-ask-local').hidden = true;
-    $('ask-local-note').textContent = 'Local autofill is enabled. Remaining questions need your input or a selected AI model.';
-    return;
-  }
-  if (llm.provider !== 'nano') {
-    $('btn-ask-local').textContent = 'Answer with selected AI model';
-    $('btn-ask-local').hidden = !qs.length;
-    $('ask-local-note').textContent = llm.provider === 'ollama' ? `Local model: ${llm.model || 'choose one in options'}` : 'Using the AI provider selected in options.';
-    return;
-  }
-  $('btn-ask-local').textContent = 'Answer with on-device AI (free, private)';
-  // Chrome's built-in on-device model (Gemini Nano, Prompt API): free, runs locally, no account.
-  const avail = typeof LanguageModel !== 'undefined' ? await LanguageModel.availability({ expectedInputs: [{ type: 'text', languages: ['en'] }], expectedOutputs: [{ type: 'text', languages: ['en'] }] }).catch(() => 'unavailable') : 'unavailable';
-  $('btn-ask-local').hidden = avail === 'unavailable' || !qs.length;
-  $('ask-local-note').textContent =
-    avail === 'unavailable'
-      ? "On-device AI isn't available in this Chrome/computer (it needs Chrome's built-in Gemini Nano)."
-      : avail === 'available'
-        ? ''
-        : 'First use downloads Chrome\'s on-device model once (a few GB).';
+let askRefreshTimer = null;
+let askRevision = 0;
+let askBusy = false;
+let askOpened = false;
+let nanoAvailability = null;
+let askOptions = [];
+let askEligible = 0;
+let answerRunning = false;
+let lastAnswerSignature = '';
+const NANO_LANG = { expectedInputs: [{ type: 'text', languages: ['en'] }], expectedOutputs: [{ type: 'text', languages: ['en'] }] };
+
+function scheduleAskRefresh() {
+  clearTimeout(askRefreshTimer);
+  askRefreshTimer = setTimeout(() => refreshAsk(), 250);
 }
 
-$('btn-ask-local').addEventListener('click', async () => {
-  const JCa = globalThis.JC.ask;
-  const qs = await currentQuestions();
-  if (!qs.length) return;
-  $('btn-ask-local').disabled = true;
-  const status = (t) => ($('ask-status').textContent = t);
-  const { settings } = await chrome.storage.local.get('settings');
-  if (settings && settings.llm && settings.llm.provider !== 'nano') {
-    status('Answering with your selected model…');
-    try {
-      const r = await chrome.runtime.sendMessage({ type: 'jc:ai-answer-open', tabId });
-      if (!r || !r.ok) throw new Error((r && r.error) || 'No reply from the model.');
-      status(`AI drafted ${r.answered} answer(s). Review them before submitting.${r.askMe && r.askMe.length ? ' Still needs your input: ' + r.askMe.join('; ') : ''}${r.problems && r.problems.length ? ' ' + r.problems.join(' | ') : ''}`);
-    } catch (e) {
-      status('AI could not answer: ' + (e.message || e));
-    } finally {
-      $('btn-ask-local').disabled = false;
-      refreshAsk();
+async function askContext() {
+  const id = tabId;
+  if (!id) return null;
+  const [scan, tab, stored, local] = await Promise.all([
+    send('scanForm').catch(() => null),
+    chrome.tabs.get(id).catch(() => null),
+    chrome.storage.session.get(['fill:' + id, 'ai-answer:' + id]).catch(() => ({})),
+    chrome.storage.local.get(['settings', globalThis.JC.gemmaUsage.STORAGE_KEY]),
+  ]);
+  if (!scan || !scan.ok || !tab || id !== tabId) return null;
+  const data = stored['fill:' + id];
+  const fill = data && data.url === tab.url ? data : null;
+  const answer = stored['ai-answer:' + id];
+  const matchingAnswer = answer && answer.url === tab.url ? answer : null;
+  const fields = globalThis.JC.ask.mergeOpenFields(scan.fields, fill && fill.needsInput);
+  const refs = new Set(fields.map((f) => f.ref));
+  const state = matchingAnswer && (!matchingAnswer.questionIds || matchingAnswer.questionIds.some((ref) => refs.has(ref))) ? matchingAnswer : null;
+  return { scan, fill, state, fields, questions: globalThis.JC.ask.questionsFrom(fields), eligible: globalThis.JC.ask.autoQuestionsFrom(fields), settings: local.settings, usage: local[globalThis.JC.gemmaUsage.STORAGE_KEY] };
+}
+
+async function currentQuestions() {
+  const ctx = await askContext();
+  return ctx ? ctx.questions : [];
+}
+
+function modelControls() {
+  const selected = askOptions.find((option) => option.value === $('ask-model').value);
+  $('btn-ask-local').disabled = askBusy || answerRunning || !askEligible || !selected || !!selected.blocked;
+  $('ask-model').disabled = askBusy || answerRunning || !askEligible;
+  $('btn-ask-local').textContent = answerRunning || askBusy ? 'Answering…' : 'Answer / retry';
+  if (!askEligible) $('ask-local-note').textContent = 'Remaining questions need your input or an explicitly pasted answer.';
+  else if (!selected) $('ask-local-note').textContent = 'Select an AI model in Settings, or use the prompt below.';
+  else if (selected.blocked) $('ask-local-note').textContent = selected.blocked;
+  else if (selected.note) $('ask-local-note').textContent = selected.note;
+  else $('ask-local-note').textContent = 'Only currently unanswered eligible questions are sent.';
+}
+
+function answerStatus(state) {
+  if (!state) return '';
+  const model = state.model || state.provider || 'AI';
+  if (state.status === 'running') return `${model} is answering ${state.requested || 0} open question(s)${state.fallback ? ' · retrying with ' + state.fallback : ''}…`;
+  const parts = [`${model}: filled ${state.filledCount || 0} of ${state.requested || 0} question(s).`];
+  if (state.fallback) parts.push(`Retried technical failures with ${state.fallback}.`);
+  if (state.askMe && state.askMe.length) parts.push('Needs your input: ' + state.askMe.join('; ') + '.');
+  if (state.problems && state.problems.length) parts.push('Model response: ' + state.problems.join(' | '));
+  return parts.join(' ');
+}
+
+async function refreshAsk(force = false) {
+  const revision = ++askRevision;
+  if (force) askOpened = true;
+  const ctx = await askContext();
+  if (revision !== askRevision) return;
+  if (!ctx) {
+    if (force) {
+      $('ask').hidden = false;
+      askEligible = 0;
+      modelControls();
+      $('ask-status').textContent = 'Open the application form, then refresh questions.';
     }
     return;
   }
-  let session;
-  const lang = { expectedInputs: [{ type: 'text', languages: ['en'] }], expectedOutputs: [{ type: 'text', languages: ['en'] }] };
-  const monitor = (m) => m.addEventListener('downloadprogress', (e) => status(`Downloading Chrome's on-device model: ${Math.round((e.loaded || 0) * 100)}% (one time)…`));
+  const form = askOpened || ctx.scan.application || (detected && detected.application) || (ctx.fill && ((ctx.fill.filled || []).length || (ctx.fill.needsInput || []).length)) || ctx.state;
+  $('ask').hidden = !form;
+  if (!form) return;
+  askEligible = ctx.eligible.length;
+  answerRunning = !!(ctx.state && ctx.state.status === 'running' && Date.now() - ctx.state.at < 360000);
+  $('ask-count').textContent = ctx.questions.length ? `${ctx.questions.length} unanswered · ${askEligible} AI-eligible` : 'No AI-eligible questions';
+  for (const id of ['btn-ask-copy', 'btn-ask-claude', 'btn-ask-gpt', 'btn-ask-fill']) $(id).disabled = !ctx.questions.length;
+  const JC = globalThis.JC;
+  const config = JC.llm.normalizeConfig((ctx.settings && ctx.settings.llm) || { provider: 'nano' });
+  const gemma = JC.llm.gemmaConfig(ctx.settings);
+  const previousChoice = $('ask-model').value;
+  const models = [];
+  if (config.provider !== 'nano' && config.provider !== 'rules') {
+    const quota = config.provider === 'gemma' ? JC.gemmaUsage.snapshot(ctx.usage, config.model, config.limits) : null;
+    models.push({ value: 'selected', label: `Selected: ${config.model || config.provider}`, blocked: config.provider === 'gemma' ? JC.llm.problem(config) || (quota && quota.blocked) : '', note: quota ? `Gemma: ${quota.requests} / ${quota.limits.rpd} requests today.` : '' });
+  }
+  if (nanoAvailability === null) {
+    nanoAvailability = typeof LanguageModel !== 'undefined' ? await LanguageModel.availability(NANO_LANG).catch(() => 'unavailable') : 'unavailable';
+    if (revision !== askRevision) return;
+  }
+  // Show Nano even when it cannot run, and explain why without hiding the retry controls.
+  models.push({ value: 'nano', label: 'Gemini Nano (on-device)', blocked: nanoAvailability === 'unavailable' ? 'Nano is unavailable on this computer. Choose another model.' : '', note: nanoAvailability === 'available' ? 'Runs locally on your computer.' : 'First use downloads the on-device model.' });
+  if (gemma) for (const model of JC.llm.GEMMA_MODELS) {
+    if (config.provider === 'gemma' && config.model === model) continue;
+    const quota = JC.gemmaUsage.snapshot(ctx.usage, model, gemma.limits);
+    models.push({ value: 'gemma:' + model, label: `Free Gemma ${model.includes('26b') ? '26B' : '31B'}`, blocked: quota.blocked, note: `Gemma: ${quota.requests} / ${quota.limits.rpd} requests today.` });
+  }
+  else if (config.provider !== 'gemma') models.push({ value: 'gemma-unconfigured', label: 'Gemma (configure in Settings)', blocked: 'Add a free-tier Gemma key in Settings to use hosted retries.' });
+  askOptions = models;
+  $('ask-model').replaceChildren(...models.map((model) => el('option', { value: model.value }, model.label)));
+  if (models.some((m) => m.value === previousChoice)) $('ask-model').value = previousChoice;
+  else $('ask-model').value = (models.find((m) => !m.blocked) || models[0]).value;
+  modelControls();
+  if (ctx.state) {
+    const signature = JSON.stringify(ctx.state);
+    if (!askBusy && signature !== lastAnswerSignature) {
+      lastAnswerSignature = signature;
+      $('ask-status').textContent = answerStatus(ctx.state);
+    }
+  } else if (lastAnswerSignature && !askBusy) {
+    lastAnswerSignature = '';
+    $('ask-status').textContent = '';
+  }
+}
+
+$('btn-questions').addEventListener('click', async () => {
+  await refreshAsk(true);
+  $('ask').scrollIntoView({ block: 'start', behavior: 'smooth' });
+});
+$('btn-ask-refresh').addEventListener('click', () => { nanoAvailability = null; refreshAsk(true); });
+$('ask-model').addEventListener('change', modelControls);
+$('btn-ask-local').addEventListener('click', async () => {
+  const choice = $('ask-model').value;
+  const selected = askOptions.find((model) => model.value === choice);
+  if (!askEligible || !selected || selected.blocked || askBusy || answerRunning) return;
+  askBusy = true;
+  modelControls();
+  const status = (text) => ($('ask-status').textContent = text);
   try {
-    status('Starting the on-device model… keep this popup open.');
-    // Some Chrome builds reject the language options: fall back to a plain session.
-    try {
-      session = await LanguageModel.create(Object.assign({ monitor }, lang));
-    } catch (_) {
-      session = await LanguageModel.create({ monitor });
+    // The first download must be initiated directly by the user's click in the extension page.
+    if (choice === 'nano' && nanoAvailability !== 'available') {
+      status('Downloading the on-device model. Keep this panel open…');
+      const monitor = (m) => m.addEventListener('downloadprogress', (e) => status(`Downloading Gemini Nano: ${Math.round((e.loaded || 0) * 100)}%`));
+      let session;
+      try { session = await LanguageModel.create({ ...NANO_LANG, monitor }); }
+      catch (_) { session = await LanguageModel.create({ monitor }); }
+      session.destroy();
+      nanoAvailability = 'available';
     }
-    const job = await send('extractJob').catch(() => null);
-    const { profile, resumeText } = await chrome.storage.local.get(['profile', 'resumeText']);
-    const overrides = {};
-    const askMe = [];
-    const problems = [];
-    const groups = JCa.batches(qs, 3);
-    for (let i = 0; i < groups.length; i++) {
-      status(`Answering questions ${i * 3 + 1}-${Math.min(qs.length, (i + 1) * 3)} of ${qs.length} on your device…`);
-      const prompt = JCa.buildCompactPrompt({ questions: groups[i], job: job && job.job, profile, resumeText });
-      let reply = null;
-      // 1) with the JSON schema (keeps choices to real options), 2) without it, 3) shorter prompt, fresh session.
-      const tries = [
-        () => session.prompt(prompt, { responseConstraint: JCa.schemaFor(groups[i]) }),
-        () => session.prompt(prompt + '\n\nReply with only the JSON object {"answers": {"<id>": "<answer>"}}.'),
-        async () => {
-          session.destroy();
-          session = await LanguageModel.create({ monitor });
-          return session.prompt(JCa.buildCompactPrompt({ questions: groups[i], job: job && job.job ? { title: job.job.title, company: job.job.company } : null, profile, resumeText: '' }) + '\n\nReply with only the JSON object {"answers": {"<id>": "<answer>"}}.');
-        },
-      ];
-      for (let t = 0; t < tries.length && reply === null; t++) {
-        try {
-          reply = await tries[t]();
-        } catch (e) {
-          problems.push(`questions ${i * 3 + 1}+, attempt ${t + 1}: ${e.message || e}`);
-        }
-      }
-      if (reply === null) continue;
-      try {
-        const parsed = JCa.parseReply(reply, groups[i]);
-        // Without the schema a choice answer may not be an option: keep only real options.
-        for (const q of groups[i]) {
-          const v = parsed.overrides[q.id];
-          if (v && q.options && q.options.length && !q.options.includes(v)) delete parsed.overrides[q.id];
-        }
-        Object.assign(overrides, parsed.overrides);
-        askMe.push(...parsed.askMe);
-      } catch (e) {
-        problems.push(`questions ${i * 3 + 1}+: reply was not JSON`);
-      }
-    }
-    const n = Object.keys(overrides).length;
-    const r = n ? await send('autofill', { overrides }) : { filledCount: 0 };
-    status(
-      n
-        ? `On-device AI drafted ${n} answer(s) (filled ${r.filledCount || 0}). Please read them before submitting: a small model can be wrong.${askMe.length ? ` Needs your own answer: ${askMe.join('; ')}.` : ''}${problems.length ? ` (Some questions failed: ${problems.slice(0, 2).join(' | ')})` : ''}`
-        : `On-device AI couldn't answer (${problems.slice(0, 3).join(' | ') || 'no usable answers'}). Use "Copy prompt" with Claude or ChatGPT instead.`
-    );
+    status(`Answering the remaining questions with ${selected.label}…`);
+    const r = await chrome.runtime.sendMessage({ type: 'jc:ai-answer-open', tabId, choice });
+    if (!r || !r.ok) throw new Error((r && r.error) || 'No reply from the model.');
+    status(answerStatus({ ...r, model: selected.label }));
   } catch (e) {
-    status('On-device AI failed to start: ' + (e.message || e) + '. Use "Copy prompt" with Claude or ChatGPT instead.');
+    status('AI could not answer: ' + (e.message || e) + '. Choose another model or copy the prompt.');
   } finally {
-    if (session) session.destroy();
-    $('btn-ask-local').disabled = false;
-    refreshAsk();
+    askBusy = false;
+    refreshAsk(true);
   }
 });
 $('btn-ask-copy').addEventListener('click', async () => {
@@ -475,7 +516,7 @@ $('btn-ask-fill').addEventListener('click', async () => {
   }
   const n = Object.keys(parsed.overrides).length;
   if (!n && !parsed.askMe.length) return ($('ask-status').textContent = 'The reply had no answers for the questions on this form (was it for another page?).');
-  const r = await send('autofill', { overrides: parsed.overrides });
+  const r = await send('autofill', { overrides: parsed.overrides, aiPass: true });
   const manual = ((r && r.needsInput) || []).filter((f) => parsed.overrides[(f.selector || '').replace(/^\[data-jc-ref="|"\]$/g, '')]);
   const parts = [`Filled ${r && r.filledCount != null ? r.filledCount : n} field(s).`];
   if (parsed.askMe.length) parts.push(`Needs your own answer: ${parsed.askMe.join('; ')}.`);

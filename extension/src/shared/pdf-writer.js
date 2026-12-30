@@ -43,9 +43,9 @@
 
   function wrap(text, size, bold, maxW) {
     const out = [];
-    for (const para of enc(text).split('\n')) {
+    for (const para of String(text || '').replace(/\r\n?/g, '\n').split('\n')) {
       let line = '';
-      for (const word of para.split(/ +/)) {
+      for (const word of enc(para).split(/ +/)) {
         const t = line ? line + ' ' + word : word;
         if (width(t, size, bold) <= maxW || !line) line = t;
         else {

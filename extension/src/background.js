@@ -5,7 +5,7 @@
  * - Fetches local files for attachFile (localhost only).
  * - Maintains the toolbar badge.
  */
-importScripts('shared/config.js', 'shared/profile-schema.js', 'shared/field-rules.js', 'shared/ask-prompt.js', 'shared/nano-check.js', 'shared/draft.js', 'shared/ai-tasks.js', 'shared/llm.js', 'shared/gemma-usage.js', 'shared/pdf-writer.js');
+importScripts('shared/config.js', 'shared/profile-schema.js', 'shared/field-rules.js', 'shared/ask-prompt.js', 'shared/nano-check.js', 'shared/draft.js', 'shared/ai-tasks.js', 'shared/llm.js', 'shared/gemma-usage.js', 'shared/pdf-writer.js', 'shared/latex-writer.js');
 
 const gemmaTracker = self.JC.gemmaUsage.createTracker(chrome.storage.local);
 
@@ -1098,7 +1098,7 @@ function saveDraft(d) {
   draftWrites = write.catch(() => {});
   return write;
 }
-async function createDraft({ tabId, general, documents }) {
+async function createDraft({ tabId, general, documents, templateOnly }) {
   const { profile, resumeText } = await chrome.storage.local.get(['profile', 'resumeText']);
   if (!profile) return { ok: false, error: 'No profile yet: add it in options first.' };
   let job = null;
@@ -1113,8 +1113,8 @@ async function createDraft({ tabId, general, documents }) {
   if (!documents.resume && !documents.coverLetter) return { ok: false, error: 'Select a resume or cover letter.' };
   const cfg = await llmConfig();
   const draftJob = job && Object.assign({ key }, job);
-  let res = await runAI('tailor', { profile: self.JC.normalizeProfile(profile), resumeText, job: draftJob, documents }).catch((e) => ({ ok: false, error: String(e.message || e) }));
-  let provider = cfg.provider;
+  let res = templateOnly ? { ok: true, draft: self.JC.draft.fromProfile(profile, draftJob, resumeText, documents) } : await runAI('tailor', { profile: self.JC.normalizeProfile(profile), resumeText, job: draftJob, documents }).catch((e) => ({ ok: false, error: String(e.message || e) }));
+  let provider = templateOnly ? 'rules' : cfg.provider;
   if ((!res || !res.ok) && ['nano', 'gemma'].includes(cfg.provider)) {
     const fallback = self.JC.draft.fromProfile(profile, draftJob, resumeText, documents);
     const model = cfg.provider === 'gemma' ? 'Gemma' : 'Chrome AI';
@@ -1138,16 +1138,20 @@ async function approveDraft(d) {
   const doc = self.JC.draft.resumeDoc(p, d);
   const documents = self.JC.draft.documentsForDraft(d);
   const files = {};
+  const sources = {};
   if (documents.resume) {
     const resume = self.JC.pdf.resume(doc);
+    sources.resume = self.JC.latex.resume(doc);
     files.resume = { name: fileName(doc.name, 'Resume', d.job && d.job.company), type: 'application/pdf', size: resume.length, dataBase64: self.JC.pdf.toBase64(resume) };
   }
   if (documents.coverLetter && String(d.coverLetter || '').trim()) {
-    const letter = self.JC.pdf.letter({ name: doc.name, contact: doc.contact.slice(0, 3), body: d.coverLetter });
+    const spec = { name: doc.name, contact: doc.contact.slice(0, 3), date: new Date().toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric' }), body: d.coverLetter };
+    const letter = self.JC.pdf.letter(spec);
+    sources.coverLetter = self.JC.latex.letter(spec);
     files.coverLetter = { name: fileName(doc.name, 'Cover-Letter', d.job && d.job.company), type: 'application/pdf', size: letter.length, dataBase64: self.JC.pdf.toBase64(letter) };
   }
   if (!Object.keys(files).length || (documents.coverLetter && !files.coverLetter)) throw new Error('Write the selected documents before approving.');
-  return saveDraft(Object.assign({}, d, { documents, status: 'approved', approvedAt: new Date().toISOString(), files }));
+  return saveDraft(Object.assign({}, d, { documents, status: 'approved', approvedAt: new Date().toISOString(), files, sources }));
 }
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   const fromExt = sender.id === chrome.runtime.id && String(sender.url || '').startsWith(chrome.runtime.getURL(''));

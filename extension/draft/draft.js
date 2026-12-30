@@ -9,6 +9,10 @@ let saveTimer = null;
 let draftKey = '';
 let generating = false;
 let application = false;
+let previewKind = null;
+let previewTimer = null;
+let previewRevision = 0;
+let previewLoading = null;
 
 function el(tag, attrs, ...kids) {
   const n = document.createElement(tag);
@@ -39,10 +43,13 @@ function modelName(cfg) {
 function render() {
   $('draft').hidden = !draft;
   $('btn-clear').hidden = !draft || general;
-  if (!draft) return;
+  if (!draft) {
+    clearPreview();
+    return;
+  }
   const documents = JC.draft.documentsForDraft(draft);
-  for (const id of ['summary-card', 'experience-card', 'skills-card', 'btn-resume']) $(id).hidden = !documents.resume;
-  for (const id of ['letter-card', 'btn-letter']) $(id).hidden = !documents.coverLetter;
+  for (const id of ['summary-card', 'experience-card', 'skills-card', 'btn-resume', 'btn-resume-tex', 'preview-resume']) $(id).hidden = !documents.resume;
+  for (const id of ['letter-card', 'btn-letter', 'btn-letter-tex', 'preview-letter']) $(id).hidden = !documents.coverLetter;
   $('btn-main').hidden = !general || !documents.resume;
   $('summary').value = draft.summary || '';
   $('skills').value = (draft.skills || []).join(', ');
@@ -63,6 +70,8 @@ function render() {
   );
   $('approved').textContent = draft.status === 'approved' ? `Approved ${new Date(draft.approvedAt).toLocaleString()}: autofill uses the selected documents.` : '';
   $('btn-approve').textContent = draft.status === 'approved' ? 'Approved ✓ (approve again after edits)' : application ? 'Approve & autofill application' : 'Approve & use documents';
+  if (previewKind && !documents[previewKind]) clearPreview();
+  else if (previewKind) schedulePreview();
 }
 
 function selection() {
@@ -70,7 +79,7 @@ function selection() {
 }
 function updateSelection() {
   const documents = selection();
-  $('btn-generate').disabled = generating || (!documents.resume && !documents.coverLetter);
+  $('btn-generate').disabled = $('btn-template').disabled = generating || (!documents.resume && !documents.coverLetter);
 }
 for (const id of ['make-resume', 'make-letter']) $(id).addEventListener('change', updateSelection);
 
@@ -78,9 +87,11 @@ function changed() {
   if (draft.status === 'approved') {
     draft.status = 'draft'; // edits need a new approval (the PDFs are made then)
     $('approved').textContent = 'Edited: approve again to use these changes.';
+    $('btn-approve').textContent = application ? 'Approve & autofill application' : 'Approve & use documents';
   }
   clearTimeout(saveTimer);
   saveTimer = setTimeout(() => send({ type: 'jc:draft-save', draft }), 400);
+  if (previewKind) schedulePreview();
 }
 $('summary').addEventListener('input', () => {
   draft.summary = $('summary').value;
@@ -95,7 +106,7 @@ $('letter').addEventListener('input', () => {
   changed();
 });
 
-$('btn-generate').addEventListener('click', async () => {
+async function generate(templateOnly = false) {
   const documents = selection();
   generating = true;
   clearTimeout(saveTimer);
@@ -103,9 +114,9 @@ $('btn-generate').addEventListener('click', async () => {
   $('draft').hidden = true;
   $('btn-clear').disabled = true;
   updateSelection();
-  status('Writing the selected documents… local models can take a few minutes.');
+  status(templateOnly ? 'Preparing documents from your profile…' : 'Writing the selected documents… local models can take a few minutes.');
   try {
-    const r = await send({ type: 'jc:draft-create', tabId, general, documents });
+    const r = await send({ type: 'jc:draft-create', tabId, general, documents, templateOnly });
     if (!r || !r.ok) return status((r && r.error) || 'Something went wrong.', true);
     draft = r.draft;
     status(`${draft.model === 'rules' ? 'Local template prepared' : 'Draft written'} in ${Math.round((draft.ms || 0) / 1000)} s. Review and approve it.`);
@@ -118,7 +129,9 @@ $('btn-generate').addEventListener('click', async () => {
     updateSelection();
     render();
   }
-});
+}
+$('btn-generate').addEventListener('click', () => generate());
+$('btn-template').addEventListener('click', () => generate(true));
 
 $('btn-clear').addEventListener('click', async () => {
   clearTimeout(saveTimer);
@@ -145,17 +158,111 @@ $('btn-approve').addEventListener('click', async () => {
   }
 });
 
-async function download(kind) {
+/** Render from the current draft, or use the exact stored approved PDF that autofill attaches. */
+async function documentPayload(kind) {
+  const current = draft;
+  if (!current || !JC.draft.documentsForDraft(current)[kind]) throw new Error('Prepare this document first.');
   const { profile } = await chrome.storage.local.get('profile');
-  const doc = JC.draft.resumeDoc(profile, draft);
-  const bytes = kind === 'resume' ? JC.pdf.resume(doc) : JC.pdf.letter({ name: doc.name, contact: doc.contact.slice(0, 3), body: draft.coverLetter });
-  const a = el('a', { href: URL.createObjectURL(new Blob([bytes], { type: 'application/pdf' })), download: `${(doc.name || 'resume').replace(/\s+/g, '-')}-${kind === 'resume' ? 'Resume' : 'Cover-Letter'}.pdf` });
-  document.body.append(a);
-  a.click();
-  a.remove();
+  const doc = JC.draft.resumeDoc(profile, current);
+  const spec = { name: doc.name, contact: doc.contact.slice(0, 3), body: current.coverLetter };
+  const file = current.status === 'approved' && current.files && current.files[kind];
+  const source = current.status === 'approved' && current.sources && current.sources[kind];
+  const suffix = kind === 'resume' ? 'Resume' : 'Cover-Letter';
+  const name = (file && file.name) || `${(doc.name || 'resume').replace(/\s+/g, '-')}-${suffix}.pdf`;
+  const bytes = file && file.dataBase64 ? Uint8Array.from(atob(file.dataBase64), (ch) => ch.charCodeAt(0)) : kind === 'resume' ? JC.pdf.resume(doc) : JC.pdf.letter(spec);
+  const latex = source || (kind === 'resume' ? JC.latex.resume(doc) : JC.latex.letter(spec));
+  return { name, bytes, latex };
+}
+
+async function download(kind, format = 'pdf') {
+  try {
+    const payload = await documentPayload(kind);
+    const isTex = format === 'tex';
+    const url = URL.createObjectURL(new Blob([isTex ? payload.latex : payload.bytes], { type: isTex ? 'application/x-tex;charset=utf-8' : 'application/pdf' }));
+    const a = el('a', { href: url, download: isTex ? payload.name.replace(/\.pdf$/i, '.tex') : payload.name });
+    document.body.append(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 30000);
+  } catch (e) {
+    status(e.message || String(e), true);
+  }
 }
 $('btn-resume').addEventListener('click', () => download('resume'));
-$('btn-letter').addEventListener('click', () => download('letter'));
+$('btn-letter').addEventListener('click', () => download('coverLetter'));
+$('btn-resume-tex').addEventListener('click', () => download('resume', 'tex'));
+$('btn-letter-tex').addEventListener('click', () => download('coverLetter', 'tex'));
+
+// PDF.js is already bundled for resume importing. Load it only when a preview is requested.
+function clearPreview() {
+  previewKind = null;
+  previewRevision++;
+  clearTimeout(previewTimer);
+  if (previewLoading) previewLoading.destroy().catch(() => {});
+  previewLoading = null;
+  $('preview-pages').hidden = true;
+  $('preview-pages').replaceChildren();
+  $('preview-status').textContent = '';
+  $('preview-refresh').hidden = true;
+  for (const id of ['preview-resume', 'preview-letter']) $(id).setAttribute('aria-pressed', 'false');
+}
+
+function schedulePreview() {
+  clearTimeout(previewTimer);
+  previewRevision++;
+  $('preview-status').textContent = 'Updating preview…';
+  previewTimer = setTimeout(() => preview(previewKind), 400);
+}
+
+async function preview(kind) {
+  if (!kind || !draft) return;
+  clearTimeout(previewTimer);
+  const revision = ++previewRevision;
+  previewKind = kind;
+  $('preview-resume').setAttribute('aria-pressed', String(kind === 'resume'));
+  $('preview-letter').setAttribute('aria-pressed', String(kind === 'coverLetter'));
+  $('preview-refresh').hidden = false;
+  $('preview-status').textContent = 'Rendering PDF locally…';
+  let loading;
+  try {
+    if (previewLoading) await previewLoading.destroy().catch(() => {});
+    const [pdfjs, payload] = await Promise.all([import('../vendor/pdfjs/pdf.min.mjs'), documentPayload(kind)]);
+    if (revision !== previewRevision) return;
+    pdfjs.GlobalWorkerOptions.workerSrc = chrome.runtime.getURL('vendor/pdfjs/pdf.worker.min.mjs');
+    loading = pdfjs.getDocument({ data: payload.bytes, isEvalSupported: false, useSystemFonts: true, useWasm: false });
+    previewLoading = loading;
+    const pdf = await loading.promise;
+    const pages = document.createDocumentFragment();
+    for (let n = 1; n <= pdf.numPages; n++) {
+      if (revision !== previewRevision) return;
+      const page = await pdf.getPage(n);
+      const viewport = page.getViewport({ scale: 1.2 });
+      const canvas = el('canvas', { 'aria-label': `Page ${n} of ${pdf.numPages}` });
+      canvas.width = Math.ceil(viewport.width);
+      canvas.height = Math.ceil(viewport.height);
+      await page.render({ canvasContext: canvas.getContext('2d'), viewport }).promise;
+      pages.append(canvas);
+      page.cleanup();
+    }
+    if (revision !== previewRevision) return;
+    $('preview-pages').replaceChildren(pages);
+    $('preview-pages').hidden = false;
+    $('preview-status').textContent = `${kind === 'resume' ? 'Resume' : 'Cover letter'} · ${pdf.numPages} page${pdf.numPages === 1 ? '' : 's'}`;
+  } catch (e) {
+    if (revision === previewRevision) {
+      $('preview-pages').hidden = true;
+      $('preview-status').textContent = `Could not preview this document: ${e.message || e}`;
+    }
+  } finally {
+    if (loading) {
+      if (previewLoading === loading) previewLoading = null;
+      await loading.destroy().catch(() => {});
+    }
+  }
+}
+$('preview-resume').addEventListener('click', () => preview('resume'));
+$('preview-letter').addEventListener('click', () => preview('coverLetter'));
+$('preview-refresh').addEventListener('click', () => preview(previewKind));
 $('btn-main').addEventListener('click', async () => {
   if (draft.status !== 'approved') return status('Approve it first.', true);
   await chrome.storage.local.set({ resume: Object.assign({}, draft.files.resume, { name: draft.files.resume.name.replace(/-Resume-?.*\.pdf$/, '-Resume.pdf') }) });
@@ -167,10 +274,11 @@ $('btn-main').addEventListener('click', async () => {
   draftKey = r && r.key;
   application = !!(r && r.application && !general);
   $('model').textContent = 'Model: ' + modelName(r && r.model);
+  $('btn-template').hidden = !!(r && r.model && r.model.provider === 'rules');
   $('btn-main').hidden = !general;
   if (general) {
-    $('title').textContent = 'Resume from your detailed work history';
-    $('subtitle').textContent = 'Not for a specific job: your strongest general resume, built from the details and projects in your profile.';
+    $('title').textContent = 'Application documents from your profile';
+    $('subtitle').textContent = 'Prepare a general resume or cover letter from your saved experience.';
   } else if (r && r.job) {
     $('subtitle').textContent = [r.job.title, r.job.company].filter(Boolean).join(' at ') || 'This job';
   }

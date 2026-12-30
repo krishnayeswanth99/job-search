@@ -26,6 +26,7 @@
       <p class="muted small" id="letter-required" hidden>This application has a required cover-letter field.</p>
       <div class="row">
         <button id="btn-generate" class="primary" disabled>Write selected documents</button>
+        <button id="btn-template" disabled>Prepare from profile (no AI)</button>
         <button id="btn-clear" hidden>Use existing documents</button>
         <span id="model" class="muted"></span>
       </div>
@@ -59,10 +60,23 @@
         <textarea id="letter" rows="14"></textarea>
       </section>
 
+      <section class="card" id="preview-card">
+        <h2>Document preview</h2>
+        <div class="row">
+          <button id="preview-resume">Preview resume</button>
+          <button id="preview-letter">Preview cover letter</button>
+          <button id="preview-refresh" hidden>Refresh preview</button>
+        </div>
+        <p id="preview-status" class="muted small" aria-live="polite"></p>
+        <div id="preview-pages" class="preview-pages" hidden></div>
+      </section>
+
       <section class="card actions">
         <button id="btn-approve" class="primary">Approve &amp; use for this application</button>
         <button id="btn-resume">Download resume PDF</button>
         <button id="btn-letter">Download cover letter PDF</button>
+        <button id="btn-resume-tex">Resume LaTeX (.tex)</button>
+        <button id="btn-letter-tex">Cover letter LaTeX (.tex)</button>
         <button id="btn-main" hidden>Use as my main resume</button>
         <span id="approved" class="ok"></span>
       </section>
@@ -74,6 +88,7 @@
     <script src="../src/shared/ask-prompt.js"></script>
     <script src="../src/shared/draft.js"></script>
     <script src="../src/shared/pdf-writer.js"></script>
+    <script src="../src/shared/latex-writer.js"></script>
     <script src="../src/shared/llm.js"></script>
     <script src="draft.js"></script>
   </body>

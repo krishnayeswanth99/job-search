@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { loadJC } from './load.mjs';
 
-const JC = loadJC(['shared/config.js', 'shared/profile-schema.js', 'shared/field-rules.js', 'shared/ask-prompt.js', 'shared/draft.js', 'shared/pdf-writer.js']);
+const JC = loadJC(['shared/config.js', 'shared/profile-schema.js', 'shared/field-rules.js', 'shared/ask-prompt.js', 'shared/draft.js', 'shared/pdf-writer.js', 'shared/latex-writer.js']);
 const profile = JC.normalizeProfile({
   personal: { firstName: 'Ada', lastName: 'Lovelace', email: 'ada@example.com' },
   work: { skills: 'Python, SQL, PyTorch' },
@@ -91,4 +91,33 @@ test('unsupported numeric claims in generated summaries and letters are excluded
   assert.ok(d.warnings.some((w) => /summary/.test(w)));
   assert.throws(() => JC.draft.fromModel({ coverLetter: 'Managed 999 warehouses' }, profile, null, '', { coverLetter: true }), /numbers missing/);
   assert.equal(JC.draft.documentsForDraft({ coverLetter: '' }).coverLetter, false);
+});
+
+
+test('editable LaTeX source contains the approved document text and safely escapes special characters', () => {
+  const d = JC.draft.fromProfile(profile, { title: 'ML Engineer', company: 'Acme' }, '', { resume: true, coverLetter: true });
+  d.summary = 'R&D, 18% growth, $5, skill_name, #1, {literal}, \\input{private}';
+  d.coverLetter = 'Dear Acme Team,\n\nI work on R&D and cut stockouts 18%.\n\nAda Lovelace';
+  const doc = JC.draft.resumeDoc(profile, d);
+  const resume = JC.latex.resume(doc);
+  const letter = JC.latex.letter({ name: doc.name, contact: doc.contact, date: 'December 30, 2026', body: d.coverLetter });
+  assert.ok(resume.includes('\\documentclass[10pt,letterpaper]{article}'));
+  assert.ok(resume.includes('R\\&D, 18\\% growth, \\$5, skill\\_name, \\#1, \\{literal\\}, \\textbackslash{}input\\{private\\}'));
+  assert.ok(resume.includes('Senior Data Scientist'));
+  assert.ok(resume.includes('\\item Built forecasting models that cut stockouts 18\\%.'));
+  assert.ok(resume.includes('\\end{document}'));
+  assert.ok(!resume.includes('\\input{private}'));
+  assert.ok(letter.includes('December 30, 2026'));
+  assert.ok(letter.includes('Dear Acme Team,\n\nI work on R\\&D and cut stockouts 18\\%.'));
+  assert.ok(letter.includes('Ada Lovelace'));
+  assert.ok(!letter.includes('Senior Data Scientist'));
+});
+
+
+test('the browser PDF writer preserves explicit line breaks within cover-letter paragraphs', () => {
+  const bytes = JC.pdf.letter({ name: 'Ada', body: 'Dear Hiring Team,\n\nThank you.\nSincerely,\nAda' });
+  const content = String.fromCharCode(...bytes);
+  assert.ok(content.includes('(Thank you.) Tj'));
+  assert.ok(content.includes('(Sincerely,) Tj'));
+  assert.ok(content.includes('(Ada) Tj'));
 });

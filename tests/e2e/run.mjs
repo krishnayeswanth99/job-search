@@ -769,6 +769,63 @@ try {
     }
   });
 
+  await check('document editing: local preview, editable LaTeX exports and no-model preparation', async () => {
+    const saved = await ext.evaluate(() => chrome.storage.local.get(['profile', 'settings', 'drafts', 'gemmaUsage']));
+    try {
+      await ext.evaluate(async (s) => {
+        const profile = globalThis.JC.normalizeProfile({ ...s.profile, experience: [{ title: 'Data Scientist', company: 'Acme', current: true, start: '2022-01', description: 'Improved forecasting by 18%.' }], summary: 'Data scientist.', work: { ...s.profile.work, skills: 'Python, SQL' } });
+        await chrome.storage.local.set({ profile, drafts: {}, settings: { ...s.settings, llm: { provider: 'gemma', apiKey: 'test-key-only', model: 'gemma-4-e2b-it', requestsPerDay: 0 } } });
+      }, saved);
+      const pg = await context.newPage();
+      await pg.goto(`chrome-extension://${extId}/draft/draft.html?general=1`);
+      await pg.waitForFunction(() => !document.getElementById('btn-template').disabled);
+      await pg.check('#make-letter');
+      await pg.click('#btn-template');
+      await pg.waitForSelector('#draft:not([hidden]) #summary');
+      assert.match(await pg.textContent('#status'), /Local template prepared/);
+      await pg.fill('#summary', 'Forecasting and R&D engineer — 18% improvement.');
+      await pg.fill('#letter', 'Dear team,\n\nMy work includes forecasting and R&D.\n\nAda Lovelace');
+      await pg.click('#preview-resume');
+      await pg.waitForSelector('#preview-pages:not([hidden]) canvas', { timeout: 15000 }).catch(async () => { throw new Error(await pg.textContent('#preview-status')); });
+      assert.match(await pg.textContent('#preview-status'), /Resume · 1 page/);
+      const nonwhite = await pg.locator('#preview-pages canvas').first().evaluate((canvas) => {
+        const pixels = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data;
+        return pixels.some((value, i) => i % 4 !== 3 && value < 200);
+      });
+      assert.ok(nonwhite, 'rendered PDF contains visible text');
+      await pg.click('#preview-letter');
+      await pg.waitForFunction(() => /Cover letter · 1 page/.test(document.getElementById('preview-status').textContent));
+      await pg.click('#btn-approve');
+      await pg.waitForFunction(() => /Approved/.test(document.getElementById('approved').textContent));
+      const stored = await ext.evaluate(async () => chrome.storage.local.get(['drafts', 'gemmaUsage']));
+      const approved = stored.drafts.general;
+      assert.equal(approved.status, 'approved');
+      assert.equal(approved.model, 'rules');
+      assert.ok(approved.files.resume && approved.files.coverLetter);
+      assert.match(approved.sources.resume, /Forecasting and R\\&D engineer/);
+      assert.match(approved.sources.coverLetter, /My work includes forecasting and R\\&D/);
+      assert.deepEqual(stored.gemmaUsage, saved.gemmaUsage, 'no Gemma usage on local template preparation');
+      for (const [button, kind] of [['#btn-resume-tex', 'resume'], ['#btn-letter-tex', 'coverLetter']]) {
+        const pending = pg.waitForEvent('download');
+        await pg.click(button);
+        const download = await pending;
+        assert.match(download.suggestedFilename(), /\.tex$/);
+        assert.equal(readFileSync(await download.path(), 'utf8'), approved.sources[kind]);
+      }
+      const pending = pg.waitForEvent('download');
+      await pg.click('#btn-resume');
+      const download = await pending;
+      assert.equal(readFileSync(await download.path()).toString('base64'), approved.files.resume.dataBase64);
+      await pg.close();
+    } finally {
+      await ext.evaluate(async (s) => {
+        await chrome.storage.local.set({ profile: s.profile, settings: s.settings || {}, drafts: s.drafts || {} });
+        if (s.gemmaUsage) await chrome.storage.local.set({ gemmaUsage: s.gemmaUsage });
+        else await chrome.storage.local.remove('gemmaUsage');
+      }, saved);
+    }
+  });
+
   await check('Gemma usage: options show actual usage, settings preserve the quota and the daily cap blocks further calls', async () => {
     const saved = await ext.evaluate(async () => chrome.storage.local.get(['settings', 'gemmaUsage', 'drafts']));
     const opts = await context.newPage();

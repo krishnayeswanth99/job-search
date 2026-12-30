@@ -394,7 +394,7 @@ async function creditOpenedTab(openerId, url, childTabId) {
   if (childTabId) linkSettledTabs.add(childTabId);
   await saveApplyLink(lj.key, data);
   if (childTabId) {
-    await setApplying(childTabId, { key: lj.key, title: lj.title, company: lj.company, openerTabId: openerId, applyUrl: real });
+    await setApplying(childTabId, { key: lj.key, title: lj.title, company: lj.company, location: lj.location, description: lj.description, openerTabId: openerId, applyUrl: real });
     scheduleAutofill(childTabId, openerId);
   }
   chrome.tabs.sendMessage(openerId, { type: 'jc:apply-link-seen', key: lj.key, data }).catch(() => {});
@@ -709,8 +709,23 @@ async function jobFor(tabId) {
   const here = await runCommand(tabId, 'extractJob', {}, 'popup').catch(() => null);
   const h = (here && here.job) || {};
   const kept = (await getApplying(tabId)) || {};
-  const description = (h.description || '').length >= 300 ? h.description : kept.description || h.description || '';
-  return { title: kept.title || h.title || '', company: kept.company || h.company || '', description, url: h.url || '' };
+  const employer = (job) => {
+    const company = String(job.company || '').trim();
+    let portal;
+    try { portal = self.JC.portalForHost(new URL(job.url || job.key).hostname); } catch (_) {}
+    // Older records could store a board's site name as the employer. Only explicit posting evidence establishes it.
+    return portal && company.toLowerCase() === portal.name.toLowerCase() && !['posting', 'structured'].includes(job.companySource) ? '' : company;
+  };
+  const hereCompany = employer(h);
+  const keptCompany = employer(kept);
+  const currentPosting = ['posting', 'structured'].includes(h.companySource);
+  const company = currentPosting && hereCompany ? hereCompany : keptCompany || hereCompany;
+  const sameCompany = (a, b) => !a || !b || a.toLowerCase() === b.toLowerCase();
+  const keptMatches = sameCompany(keptCompany, company);
+  const hereMatches = sameCompany(hereCompany, company);
+  const fromPosting = hereMatches && ['posting', 'structured'].includes(h.descriptionSource) && h.description;
+  const description = fromPosting ? h.description : (keptMatches && kept.description) || (hereMatches && h.descriptionSource !== 'page' ? h.description : '') || '';
+  return { title: (keptMatches && kept.title) || h.title || '', company, location: (currentPosting && h.location) || (keptMatches && kept.location) || h.location || '', description, url: h.url || kept.key || '' };
 }
 function aiVerify(tabId, items) {
   aiQueue = aiQueue.then(async () => {
@@ -1072,7 +1087,8 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       // followApply in the same tab: the job board page is replaced by the employer's form.
       if (msg.job && msg.job.key) {
         const prev = await getApplying(sender.tab.id);
-        await setApplying(sender.tab.id, Object.assign({}, prev && prev.key ? prev : msg.job, { openerTabId: (prev && prev.openerTabId) || null, applyUrl: msg.url }));
+        const kept = prev && prev.key ? Object.fromEntries(Object.entries(prev).filter(([, value]) => value)) : {};
+        await setApplying(sender.tab.id, Object.assign({}, msg.job, kept, { openerTabId: (prev && prev.openerTabId) || null, applyUrl: msg.url }));
       }
       // Apply was clicked on this page already (by Job Copilot or by you): don't click it again,
       // just autofill what it opens.
@@ -1091,7 +1107,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       return { ok: true };
     }
     if (msg.type === 'jc:last-job' && sender.tab && !fromExt) {
-      lastJob.set(sender.tab.id, { key: String(msg.key || '').slice(0, 500), title: msg.title, company: msg.company, at: Date.now() });
+      lastJob.set(sender.tab.id, { key: String(msg.key || '').slice(0, 500), title: msg.title, company: msg.company, location: msg.location, description: String(msg.description || '').slice(0, 6500), at: Date.now() });
       return { ok: true };
     }
     if (msg.type === 'jc:progress' && sender.tab && !fromExt) {
@@ -1207,6 +1223,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     if (msg.type === 'jc:popup' && fromExt) {
       return runCommand(msg.tabId, msg.cmd, msg.payload, 'popup');
     }
+    if (msg.type === 'jc:job-context' && fromExt) return { ok: true, job: await jobFor(msg.tabId) };
     if (msg.type === 'jc:ai-answer-open' && fromExt) return startAnswer(msg.tabId, { manual: true, choice: msg.choice || 'selected' });
     return { ok: false, error: 'unknown message' };
   })()

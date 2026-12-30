@@ -328,7 +328,7 @@
         }
       }
       if (!j) j = { url: location.origin + location.pathname };
-      return { key: JC.applyLinks.jobKey(j) || location.origin + location.pathname, title: j.title || '', company: j.company || '', description: jobText(j) };
+      return { key: JC.applyLinks.jobKey(j) || location.origin + location.pathname, title: j.title || '', company: j.company || '', companySource: j.companySource, location: j.location || '', description: jobText(j) };
     })();
     const go = (url, why) => {
       url = JC.cleanApplyUrl ? JC.cleanApplyUrl(url) : url;
@@ -399,7 +399,7 @@
     } catch (_) {
       job = null;
     }
-    const info = { key: (JC.applyLinks && job && JC.applyLinks.jobKey(job)) || location.origin + location.pathname, title: (job && job.title) || '', company: (job && job.company) || '', started: true };
+    const info = { key: (JC.applyLinks && job && JC.applyLinks.jobKey(job)) || location.origin + location.pathname, title: (job && job.title) || '', company: (job && job.company) || '', companySource: job?.companySource, location: job?.location || '', description: jobText(job), started: true };
     try {
       chrome.runtime.sendMessage({ type: 'jc:applying', url: location.href, job: info }).catch(() => {});
     } catch (_) {
@@ -531,7 +531,7 @@
       }
       note('opening the employer application', { url });
       if (JC.applyLinks && job) JC.applyLinks.save(job, url, 'your-click');
-      const info = job ? { key: JC.applyLinks.jobKey(job), title: job.title || '', company: job.company || '', description: jobText(job) } : null;
+      const info = job ? { key: JC.applyLinks.jobKey(job), title: job.title || '', company: job.company || '', companySource: job.companySource, location: job.location || '', description: jobText(job) } : null;
       chrome.runtime.sendMessage({ type: 'jc:open-tab', url, job: info, autofill: true }).catch(() => {});
     } finally {
       await sleep(200);

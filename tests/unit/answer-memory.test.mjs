@@ -97,3 +97,16 @@ test('self-identification reuses explicit previous answers only for the same cat
   assert.equal(matchSavedAnswer('Sexuality', [...answers, { question: 'Sexual preference', answer: 'Bisexual' }], { profileKey: 'sexualOrientation' }), null);
   assert.equal(matchSavedAnswer('Sexuality', [{ question: 'Sexual orientation', answer: 'Straight', source: 'remembered' }], { profileKey: 'sexualOrientation' }), null);
 });
+
+
+test('old model commentary and board-specific motivation drafts are ignored without deleting saved answers', () => {
+  const answers = [
+    { question: 'Tell us about your exceptional work', answer: 'I am summarizing recent projects from my experience.', source: 'remembered' },
+    { question: 'Why do you want to work at Orchard?', answer: "I am excited by ZipRecruiter's mission.", source: 'remembered' },
+  ];
+  assert.equal(matchSavedAnswer(answers[0].question, answers, {}), null);
+  assert.equal(matchSavedAnswer(answers[1].question, answers, { company: 'Orchard' }), null);
+  assert.equal(JC.rules.relevantSavedAnswers(answers, answers.map((a) => a.question), { company: 'Orchard' }).length, 0);
+  assert.equal(mergeAnswers([], [{ question: 'Why do you want to join us?', answer: 'Great product.' }], { company: '' }).added, 0);
+  assert.equal(answers.length, 2);
+});

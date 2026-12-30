@@ -1245,6 +1245,25 @@
     return null;
   }
 
+  /** Reject clear signs of a template or job-board mix-up before putting it in a form. */
+  function draftAnswerIssue(label, answer, company) {
+    const value = String(answer || '').trim();
+    if (/^(?:as an ai|as a language model|here(?:'s| is) (?:a|my|the) (?:draft|response|answer)|(?:i am|i'm|i will be) summariz(?:ing|e)|based on (?:the|my|your) (?:provided )?(?:profile|resume|résumé)|the applicant (?:has|is|would))/i.test(value)) return 'answer contains model commentary';
+    const motivation = /\bwhy\b.*\b(?:work|join|role|company|interested|apply)\b|\bwhat (?:excites|interests|attracts) you\b/i.test(label || '');
+    if (!motivation) return '';
+    const employer = String(company || '').toLowerCase();
+    const named = String(label || '').match(/\b(?:work (?:at|for)|join)\s+([^?!.;,]+)/i)?.[1] || '';
+    const explicitEmployer = named && !/^(?:us|here|this|our|the)\b/i.test(named);
+    for (const portal of JC.PORTALS || []) {
+      const name = portal.name;
+      if ((!explicitEmployer && employer.includes(name.toLowerCase())) || String(label).toLowerCase().includes(name.toLowerCase())) continue;
+      const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const namedAsEmployer = new RegExp(`(?:\\b(?:excited|drawn|interested)\\b[^.!?]{0,45}\\b|\\b(?:join|work at|work for)\\s+)${escaped}\\b|\\b${escaped}[’']s\\s+(?:mission|product|company|platform|vision|team)`, 'i');
+      if (namedAsEmployer.test(value)) return `answer treats ${name} as the employer`;
+    }
+    return '';
+  }
+
   /** Rank contextual memory for the model, keeping demographic answers on the device. */
   function relevantSavedAnswers(answers, labels, ctx, limit = 8, includeManual = false) {
     const company = norm((ctx && ctx.company) || '').replace(/[^a-z0-9]/g, '');
@@ -1252,6 +1271,7 @@
     const scores = (answers || [])
       .filter((a) => a && a.question && a.answer && !isIdentityField(a.profileKey, a.question))
       .filter((a) => a.scope !== 'company' || (company && norm(a.company).replace(/[^a-z0-9]/g, '') === company))
+      .filter((a) => a.source !== 'remembered' || !draftAnswerIssue(a.question, a.answer, ctx?.company))
       .map((a) => ({ answer: a, score: Math.max(0, ...questions.map((q) => {
         const intent = savedIntent(q);
         return semanticText(q) === semanticText(a.question) || (intent && intent === savedIntent(a.question)) ? 1 : overlap(q, a.question);
@@ -1272,7 +1292,8 @@
     const privateQuestion = isIdentityField(key, label);
     const intent = savedIntent(label, key);
     const candidates = answers.filter((a) => a && a.question && a.answer && (a.scope !== 'company' || (company && norm(a.company) === company)))
-      .filter((a) => privateQuestion ? a.source !== 'remembered' && !!identityKey(a.question) : !identityKey(a.question));
+      .filter((a) => privateQuestion ? a.source !== 'remembered' && !!identityKey(a.question) : !identityKey(a.question))
+      .filter((a) => a.source !== 'remembered' || !draftAnswerIssue(label, a.answer, ctx?.company));
     const ordered = candidates.slice().sort((a, b) => Number(a.source === 'remembered') - Number(b.source === 'remembered') || Number(b.scope === 'company') - Number(a.scope === 'company'));
     const exact = ordered.find((a) => semanticText(a.question) === semanticText(l) || (!privateQuestion && words(l).join(' ') === words(a.question).join(' ')));
     if (exact) return exact.answer;
@@ -1344,6 +1365,7 @@
       const answer = String(it.answer == null ? '' : it.answer).trim();
       if (!question || !answer || question.length > 400 || answer.length > 4000 || looksSensitive(answer) || isIdentityField(it.profileKey, question) || NEVER_REMEMBER.has(it.profileKey)) continue;
       const scope = isCompanySpecific(question, answer, company) ? 'company' : 'any';
+      if ((scope === 'company' && !company) || draftAnswerIssue(question, answer, company)) continue;
       const nq = norm(question);
       if (list.some((a) => a && a.source !== 'remembered' && norm(a.question) === nq)) continue; // the user's own answer wins
       const existing = list.find((a) => a && norm(a.question) === nq && (scope === 'any' ? a.scope !== 'company' : a.scope === 'company' && norm(a.company) === norm(company)));
@@ -1404,7 +1426,7 @@
     }
   }
 
-  JC.rules = { yearsAnswer, yearsDetail, mergedMonths, parseLanguages, levelCandidates, degreeCandidates, formerEmployerOf, formerEmployerAnswer, choosePhoneCode, dialCode, evidenceAnswer, experienceTerms, chooseResumeSource, sameValue, timeZoneCandidates, classifyField, valueForKey, chooseOption, matchSavedAnswer, relevantSavedAnswers, mergeAnswers, isCompanySpecific, looksSensitive, NEVER_REMEMBER, humanize, norm, payPeriod, amounts, parseAmount, toNumberValue, emptyReason, LONG_LABEL, identityKey, isIdentityField, regionPath, canonicalRegion, regionSearchTerms, hasGeographicOptions, isGeographicCategory, genderCandidates, identityCandidates, identityOptionKind, chooseRaceOptions, countryCode };
+  JC.rules = { yearsAnswer, yearsDetail, mergedMonths, parseLanguages, levelCandidates, degreeCandidates, formerEmployerOf, formerEmployerAnswer, choosePhoneCode, dialCode, evidenceAnswer, experienceTerms, chooseResumeSource, sameValue, timeZoneCandidates, classifyField, valueForKey, chooseOption, matchSavedAnswer, relevantSavedAnswers, mergeAnswers, isCompanySpecific, draftAnswerIssue, looksSensitive, NEVER_REMEMBER, humanize, norm, payPeriod, amounts, parseAmount, toNumberValue, emptyReason, LONG_LABEL, identityKey, isIdentityField, regionPath, canonicalRegion, regionSearchTerms, hasGeographicOptions, isGeographicCategory, genderCandidates, identityCandidates, identityOptionKind, chooseRaceOptions, countryCode };
 
   if (typeof module !== 'undefined' && module.exports) module.exports = JC;
 })(typeof globalThis !== 'undefined' ? globalThis : self);

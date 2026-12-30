@@ -74,7 +74,8 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
   const complete = config && ['ollama', 'gemma', 'zai'].includes(config.provider) ? JC.llm.completer(config, fetch, config.provider === 'zai' ? zaiTracker : guardedTracker) : nanoComplete;
   // Inference can outlast the worker's idle lifetime; keep its message channel active.
   const heartbeat = setInterval(() => chrome.runtime.sendMessage({ type: 'jc:ai-heartbeat' }).catch(() => {}), 15000);
-  const running = taskQueue.then(() => task(Object.assign({ small: true, batch: 3 }, msg.args), complete));
+  const hostedAnswer = msg.kind === 'answer' && ['gemma', 'zai'].includes(config?.provider);
+  const running = taskQueue.then(() => task(Object.assign({ small: !hostedAnswer, batch: 3 }, msg.args), complete));
   taskQueue = running.catch(() => {});
   running
     .then(reply)

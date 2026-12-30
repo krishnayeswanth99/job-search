@@ -44,7 +44,7 @@
   }
 
   /** Draft answers to open questions, `batch` at a time, from the profile and resume only. */
-  async function answer({ questions, job, profile, resumeText, testReply, batch }, complete) {
+  async function answer({ questions, job, profile, resumeText, testReply, batch, small }, complete) {
     const A = JC.ask;
     const overrides = {};
     const askMe = [];
@@ -59,7 +59,7 @@
         for (const q of group) answers[q.id] = (Object.entries(byLabel).find(([k]) => q.label.toLowerCase().includes(k.toLowerCase())) || [])[1] || 'ASK_ME';
         reply = JSON.stringify({ answers });
       } else {
-        const prompt = A.buildCompactPrompt({ questions: group, job, profile, resumeText });
+        const prompt = (small === false ? A.buildHostedPrompt : A.buildCompactPrompt)({ questions: group, job, profile, resumeText });
         try {
           reply = await (testReply ? testComplete(testReply) : complete)(prompt, A.schemaFor(group));
         } catch (e) {
@@ -78,6 +78,8 @@
           if (!v) continue;
           if (q.options && q.options.length && !q.options.includes(v)) continue; // choices: real options only
           if (q.maxLength && v.length > q.maxLength) continue;
+          const issue = JC.rules.draftAnswerIssue(q.label, v, job?.company);
+          if (issue) { problems.push(`${q.label.slice(0, 80)}: ${issue}`); continue; }
           overrides[q.id] = v;
         }
         askMe.push(...parsed.askMe);

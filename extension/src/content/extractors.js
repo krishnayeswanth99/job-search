@@ -513,11 +513,37 @@
     },
     job() {
       const ld = JC.jsonld.jobPostings(document, MAX_DESC);
-      if (ld.length === 1) return job(Object.assign(ld[0], { url: ld[0].url || location.href }));
-      const title = pick(document, ['h1']);
+      if (ld.length === 1) return job(Object.assign(ld[0], { url: ld[0].url || location.href, companySource: 'structured', descriptionSource: 'structured' }));
+      const heading = document.querySelector('main h1, article h1, h1');
+      const title = heading && text(heading);
       if (!title) return null;
-      const main = document.querySelector('[class*="description" i], [id*="description" i], article, main') || document.body;
-      return job({ title, url: location.href, company: (document.querySelector('meta[property="og:site_name"]') || {}).content || '', description: blockText(main, MAX_DESC) });
+      const portal = JC.portalForHost(location.hostname);
+      const companySelectors = ['[itemprop="hiringOrganization"] [itemprop="name"]', '[data-testid="company-name"]', '[data-testid*="companyName" i]', '[data-testid*="employer-name" i]', '[class*="company-name" i]', '[class*="companyName" i]', '[class*="employer-name" i]'];
+      const header = heading.closest('header, [class*="job-header" i], [class*="jobHeader" i]') || heading.parentElement;
+      let company = pick(header, companySelectors) || pick(header?.parentElement, companySelectors);
+      let jobLocation = '';
+      // Many job boards display "Employer · City, State" immediately below the role title.
+      const subtitle = text(heading.nextElementSibling);
+      const parts = subtitle.split(/\s+[·•]\s+/);
+      if (!company && parts.length === 2 && parts[0].length <= 100 && parts[1].length <= 100) {
+        [company, jobLocation] = parts;
+      }
+      if (!company && portal) {
+        // Some boards identify the employer in the tab title: "Role - Employer | Board".
+        const tabParts = document.title.split('|').map(clean);
+        if (tabParts.at(-1)?.toLowerCase() === portal.name.toLowerCase()) {
+          const first = tabParts[0] || '';
+          const candidate = tabParts.length === 3 && first.toLowerCase() === title.toLowerCase() ? tabParts[1] :
+            first.toLowerCase().startsWith(title.toLowerCase() + ' - ') ? first.slice(title.length + 3) :
+            first.toLowerCase().startsWith(title.toLowerCase() + ' at ') ? first.slice(title.length + 4) : '';
+          if (candidate && candidate.length <= 100 && candidate.toLowerCase() !== portal.name.toLowerCase()) company = candidate;
+        }
+      }
+      const companySource = company ? 'posting' : portal ? '' : 'site';
+      if (!company && !portal) company = (document.querySelector('meta[property="og:site_name"]') || {}).content || '';
+      const description = document.querySelector('[data-testid*="job-description" i], [class*="job-description" i], [id*="job-description" i], [class*="jobDescription" i], [id*="description" i], [class*="description" i]');
+      const main = description || document.querySelector('article, main') || (!portal ? document.body : null);
+      return job({ title, url: location.href, company, companySource, location: jobLocation, description: blockText(main, MAX_DESC), descriptionSource: description ? 'posting' : 'page' });
     },
   };
 
@@ -527,10 +553,17 @@
   function enrich(j) {
     const ld = JC.jsonld.jobPostings(document, MAX_DESC);
     if (!ld.length) return j;
-    const base = ld[0];
-    if (!j) return job(Object.assign(base, { url: base.url || location.href }));
+    const matches = j && ld.filter((posting) => posting.title.toLowerCase() === j.title.toLowerCase() && (!j.company || !posting.company || posting.company.toLowerCase() === j.company.toLowerCase()));
+    const base = ld.length === 1 ? ld[0] : matches?.length === 1 ? matches[0] : null;
+    if (!base) return j;
+    if (!j) return job(Object.assign(base, { url: base.url || location.href, companySource: 'structured', descriptionSource: 'structured' }));
     // Structured data from the employer is the most reliable source for these.
     for (const k of ['company', 'salary', 'postedAt', 'employmentType', 'validThrough']) if (base[k]) j[k] = base[k];
+    if (base.company) j.companySource = 'structured';
+    if (base.description && (!j.description || j.descriptionSource === 'page')) {
+      j.description = base.description;
+      j.descriptionSource = 'structured';
+    }
     for (const k of Object.keys(base)) if (!j[k] && base[k]) j[k] = base[k];
     return j;
   }

@@ -146,3 +146,26 @@ test('pasted answers cannot fill fields outside the current question set', () =>
   assert.deepEqual([...r.unknown], ['jc-old-ref', 'jc-a-1']);
   assert.equal(Object.keys(JC.ask.parseReply(reply, []).overrides).length, 0);
 });
+
+
+test('hosted narrative answers receive concrete applicant evidence and real employer context', async () => {
+  const J = loadJC(['shared/config.js', 'shared/profile-schema.js', 'shared/field-rules.js', 'shared/ask-prompt.js', 'shared/ai-tasks.js']);
+  const questions = [
+    { id: 'a', label: 'Tell us about the most exceptional work you have done', type: 'textarea' },
+    { id: 'b', label: 'Tell us about your current AI coding setup, and what is one way you improved your productivity?', type: 'textarea' },
+    { id: 'c', label: 'Why do you want to work at Orchard?', type: 'textarea' },
+  ];
+  const profile = J.normalizeProfile({ work: { skills: 'Python, PyTorch' }, experience: [{ title: 'Engineer', company: 'Acme', description: 'Deployed a forecasting service used by 20 teams.', details: 'Implemented the data validation pipeline and model monitoring.' }] });
+  const job = { title: 'ML Engineer', company: 'Orchard Robotics', description: 'Build computer vision systems for agricultural robots.' };
+  const result = await J.aiTasks.answer({ questions, profile, job, small: false, batch: 3 }, async (prompt) => {
+    for (const phrase of ['Deployed a forecasting service used by 20 teams.', 'Implemented the data validation pipeline', 'ML Engineer at Orchard Robotics', 'agricultural robots', 'real workflow', 'employer named in the question']) assert.ok(prompt.includes(phrase), phrase);
+    return JSON.stringify({ answers: { a: 'I am summarizing recent projects from my experience.', b: 'ASK_ME', c: "I am excited by ZipRecruiter's mission to revolutionize how people find jobs." } });
+  });
+  assert.deepEqual([...result.failedIds], ['a', 'c']);
+  assert.deepEqual([...result.askMeIds], ['b']);
+  assert.deepEqual({ ...result.overrides }, {});
+  assert.match(result.problems.join(' '), /model commentary.*ZipRecruiter/);
+  assert.equal(J.rules.draftAnswerIssue(questions[2].label, 'I want to work at Orchard to apply my forecasting experience to agricultural robotics.', job.company), '');
+  assert.equal(J.rules.draftAnswerIssue('Why do you want to work at ZipRecruiter?', 'I am excited by ZipRecruiter’s mission.', 'ZipRecruiter'), '');
+  assert.match(J.rules.draftAnswerIssue(questions[2].label, 'I am excited by ZipRecruiter’s mission.', 'ZipRecruiter'), /ZipRecruiter/);
+});

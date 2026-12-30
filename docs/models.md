@@ -28,6 +28,10 @@ Never sent to any model: diversity answers (gender, race, veteran, disability, o
 Sent: your profile (name, contact, links, work history and details, schools, skills, languages, saved answers), the
 resume lines relevant to the questions, and the job description.
 
+## Application answer quality
+
+Hosted AI answer requests include the employer's job posting, the applicant's saved project and work-history details, and resume text. Chrome Nano uses condensed context. Narrative answers are guided toward concrete documented accomplishments and employer-specific reasons, while missing personal facts remain for manual input. Obvious model commentary and job-board/employer mix-ups are left unanswered for retry. Unedited generated answers are excluded from new saved-answer memory. Applicant-edited answers can be remembered on the next application step.
+
 ## Low-resource computers
 
 Choose **No language model** when running a local model would slow the computer down. Autofill, resume attachments, saved answers, form navigation and evidence-based questions continue to work. The document editor can rank existing resume bullets and skills against the job and create a factual cover-letter template. Unknown questions are left for the user. If Chrome's selected on-device model cannot generate a draft, the editor uses these local templates and explains the fallback.

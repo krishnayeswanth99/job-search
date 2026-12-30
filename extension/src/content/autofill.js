@@ -95,6 +95,8 @@
     if (['gender', 'race', 'sexualOrientation'].includes(key)) return R.identityCandidates(key, value);
     return [value];
   }
+  const aiDraftValues = new WeakMap();
+  let answerContext = {};
   let overrideSource = null; // 'ai' when the on-device AI's answers are filled
   let userCountry = ''; // set per autofill run: picks between countries sharing a dialing code
   let userState = '';
@@ -188,7 +190,7 @@
     if (identity && v && v !== JC.DECLINE) return { value: v, source: 'profile' };
     const fits = (value) => !f.options || !f.options.length || (f.key === 'race' && (f.type === 'checkbox' || f.el.multiple) ? R.chooseRaceOptions(f.options, value, identityContext).length > 0 : chooseFrom(f.options, choices(f.key, value), f.key) >= 0);
     if (geography && v && fits(v)) return { value: v, source: 'profile' };
-    const saved = R.matchSavedAnswer(f.label, profile.answers, { ...(JC.memory ? JC.memory.context() : {}), profileKey: f.key });
+    const saved = R.matchSavedAnswer(f.label, profile.answers, { ...answerContext, profileKey: f.key });
     if (saved && fits(saved)) {
       const savedCode = R.countryCode(saved);
       const savedRegion = R.canonicalRegion(saved);
@@ -228,6 +230,7 @@
     userState = (profile.personal || {}).state || '';
     identityContext = { hispanicLatino: (profile.eeo || {}).hispanicLatino || '' };
     overrideSource = opts.overrideSource === 'ai' ? 'ai' : null;
+    answerContext = JC.memory ? JC.memory.context() : {};
     const profileWins = opts.profileWins !== false;
     const combos = [];
     const files = opts.files || {};
@@ -356,6 +359,8 @@
         if (ok) {
           const chosen = (f.type === 'select' || (f.els && f.els.length > 1)) ? currentValue(f) : undefined;
           filled.push(Object.assign(d, { source: r.source, profileKey: f.key, value: r.value, chosen }));
+          if (r.source === 'ai') aiDraftValues.set(f.el, currentValue(f));
+          else aiDraftValues.delete(f.el);
           if (r.source === 'profile' && !CONSTANT_KEYS.has(f.key) && !R.isIdentityField(f.key, f.label)) review.push(reviewItem(f, d));
           if (r.source === 'profile' && !f.combobox) guardList.push({ f, value: r.value });
         } else needsInput.push(Object.assign(d, { reason: 'no option matched', suggested: r.value }));
@@ -373,7 +378,11 @@
       }
       // Let go of the field, so the next dropdown can't mistake it for its search box.
       if (document.activeElement && document.activeElement !== document.body && document.activeElement.blur) document.activeElement.blur();
-      if (res.ok) filled.push(Object.assign(d, { source: r.source, profileKey: f.key, chosen: res.chosen }));
+      if (res.ok) {
+        filled.push(Object.assign(d, { source: r.source, profileKey: f.key, chosen: res.chosen }));
+        if (r.source === 'ai') aiDraftValues.set(f.el, res.chosen);
+        else aiDraftValues.delete(f.el);
+      }
       else
         needsInput.push(
           Object.assign(d, {
@@ -426,7 +435,7 @@
       filledCount: filled.length,
       // `value` (what was put in) is for Job Copilot's own panel; the service worker removes it
       // before anything goes back to the page bridge.
-      filled: filled.map((f) => ({ label: f.label, selector: f.selector, profileKey: f.profileKey, source: f.source, value: f.chosen || (f.value === undefined ? undefined : String(f.value).slice(0, 200)) })),
+      filled: filled.map((f) => ({ label: f.label, selector: f.selector, profileKey: f.profileKey, source: f.source, value: f.chosen || (f.value === undefined ? undefined : String(f.value).slice(0, f.source === 'ai' ? 4000 : 200)) })),
       skipped: skipped.map((f) => ({ label: f.label, selector: f.selector, reason: f.reason })),
       needsInput,
       // Fields to double-check (labels, types and option texts only, never values). Matches made
@@ -501,6 +510,10 @@
     if (f.type === 'checkbox') return f.el.checked ? 'yes' : 'no';
     if (f.type === 'listbox') return f.listboxEmpty ? '' : f.listboxText || '';
     return fieldText(f.el);
+  }
+
+  function isUneditedDraft(f) {
+    return aiDraftValues.has(f.el) && aiDraftValues.get(f.el) === currentValue(f);
   }
 
   /** Does what the field shows already mean our value? */
@@ -854,5 +867,5 @@
     return { ok: true };
   }
 
-  JC.autofill = { autofill, fillOne, attachFile, setValue, setText, fillSelect, fillCombobox, applyReview, wasTouched };
+  JC.autofill = { autofill, fillOne, attachFile, setValue, setText, fillSelect, fillCombobox, applyReview, wasTouched, isUneditedDraft };
 })(typeof globalThis !== 'undefined' ? globalThis : self);

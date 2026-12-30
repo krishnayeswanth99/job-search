@@ -521,7 +521,7 @@ $('btn-ask-local').addEventListener('click', async () => {
 $('btn-ask-copy').addEventListener('click', async () => {
   const qs = await currentQuestions();
   if (!qs.length) return ($('ask-status').textContent = 'No unanswered questions on this form. Run Autofill first if you haven\'t.');
-  const job = await send('extractJob').catch(() => null);
+  const job = await chrome.runtime.sendMessage({ type: 'jc:job-context', tabId }).catch(() => null);
   const { profile, resumeText } = await chrome.storage.local.get(['profile', 'resumeText']);
   const prompt = globalThis.JC.ask.buildPrompt({ questions: qs, job: job && job.job, profile, resumeText });
   await navigator.clipboard.writeText(prompt);

@@ -184,7 +184,11 @@
       while (c && !/^[0-9a-f]{24}$/i.test(c.id)) c = c.parentElement && c.parentElement.closest('div[id]');
       if (!c) return;
       const j = JC.extract.listings().find((x) => x.jobId === c.id);
-      if (j) chrome.runtime.sendMessage({ type: 'jc:last-job', key: jobKey(j), title: j.title, company: j.company }).catch(() => {});
+      if (j) {
+        const current = JC.extract.job();
+        const description = j.description || (current?.title === j.title && current.company === j.company ? current.description : '') || '';
+        chrome.runtime.sendMessage({ type: 'jc:last-job', key: jobKey(j), title: j.title, company: j.company, location: j.location, description: description.slice(0, 6500) }).catch(() => {});
+      }
     },
     true
   );

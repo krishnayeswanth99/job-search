@@ -25,6 +25,13 @@
     if (/(^|\.)greenhouse\.io$|(^|\.)lever\.co$|(^|\.)ashbyhq\.com$|(^|\.)workable\.com$|(^|\.)recruitee\.com$|(^|\.)smartrecruiters\.com$/.test(host) && seg && !/^(embed|jobs|j)$/.test(seg)) company = seg;
     else if (/greenhouse\.io$/.test(host)) company = new URLSearchParams(location.search).get('for') || host;
     else if (/myworkdayjobs\.com$|myworkdaysite\.com$|bamboohr\.com$|icims\.com$|jobvite\.com$/.test(host)) company = host.split('.')[0];
+    const portal = JC.portalForHost(host);
+    if (portal && (portal.aggregator || ['linkedin', 'indeed', 'glassdoor', 'wellfound'].includes(portal.id))) {
+      // A board contains many employers. Never scope a motivation answer to the board's domain.
+      const posting = JC.extract?.job();
+      company = posting?.company || '';
+      if (company.toLowerCase() === portal.name.toLowerCase() && !['posting', 'structured'].includes(posting?.companySource)) company = '';
+    }
     return { host, company: company.replace(/[^a-z0-9.-]/gi, '').toLowerCase() };
   }
 
@@ -48,6 +55,7 @@
     const items = [];
     for (const f of fields) {
       if (['file', 'password', 'hidden', 'email', 'tel'].includes(f.type)) continue;
+      if (JC.autofill.isUneditedDraft(f)) continue;
       // Only questions the profile can't answer: custom questions, plus per-skill "years with X".
       const chosenRegion = ['region', 'preferredRegion', 'regionQuestion'].includes(f.key) && JC.autofill.wasTouched(f);
       if (f.key && !chosenRegion && !(f.key === 'yearsExperience' && /\bwith\b|\busing\b|\bin\b/i.test(f.label || ''))) continue;

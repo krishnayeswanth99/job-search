@@ -617,10 +617,13 @@ try {
       await evaluateOffscreen(`globalThis.retryOriginalFetch = fetch; globalThis.retryOriginalNano = Object.getOwnPropertyDescriptor(globalThis, 'LanguageModel'); globalThis.retryCalls = [];
         globalThis.questionsForRetry = prompt => JSON.parse(prompt.split('Questions:\\n').at(-1));
         Object.defineProperty(globalThis, 'LanguageModel', { configurable: true, value: { availability: async () => 'available', create: async () => ({ prompt: async (text) => { const qs = questionsForRetry(text); retryCalls.push({ provider: 'nano', questions: qs.map(q => q.question) }); return JSON.stringify({ answers: Object.fromEntries(qs.map(q => [q.id, q.question.includes('Python') ? 'I built a Python forecasting project.' : 'ASK_ME'])) }); }, destroy() {} }) } });
-        globalThis.fetch = async (url, init) => { const qs = questionsForRetry(JSON.parse(init.body).contents[0].parts[0].text); retryCalls.push({ provider: url.includes('31b') ? '31b' : '26b', questions: qs.map(q => q.question) }); if (url.includes('26b')) return new Response(JSON.stringify({ error: { message: 'Temporarily overloaded' } }), { status: 503 }); return new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: JSON.stringify({ answers: Object.fromEntries(qs.map(q => [q.id, 'Yes, I can commute.'])) }) }] } }], usageMetadata: { promptTokenCount: 100, candidatesTokenCount: 10, totalTokenCount: 110 } }), { status: 200 }); }; 'ready'`);
+        globalThis.fetch = async (url, init) => { const prompt = JSON.parse(init.body).contents[0].parts[0].text; const qs = questionsForRetry(prompt); retryCalls.push({ provider: url.includes('31b') ? '31b' : '26b', questions: qs.map(q => q.question), evidence: prompt.includes('Work accomplishments and project evidence') && prompt.includes('Built a Python forecasting project.'), employer: prompt.includes('at InMobi') && prompt.includes('advertising analytics') }); if (url.includes('26b')) return new Response(JSON.stringify({ error: { message: 'Temporarily overloaded' } }), { status: 503 }); return new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: JSON.stringify({ answers: Object.fromEntries(qs.map(q => [q.id, 'Yes, I can commute.'])) }) }] } }], usageMetadata: { promptTokenCount: 100, candidatesTokenCount: 10, totalTokenCount: 110 } }), { status: 200 }); }; 'ready'`);
       await ext.evaluate(async () => { const { settings } = await chrome.storage.local.get('settings'); await chrome.storage.local.set({ settings: { ...settings, llm: { ...settings.llm, limits: { rpd: 10 } } } }); });
       page = await open('https://www.ziprecruiter.com/jobs/v2/test-ai-retry');
       const tabId = await ext.evaluate(async (url) => (await chrome.tabs.query({ url }))[0].id, page.url());
+      const jobContext = await ext.evaluate(tabId => chrome.runtime.sendMessage({ type: 'jc:job-context', tabId }), tabId);
+      assert.equal(jobContext.job.company, 'InMobi');
+      assert.match(jobContext.job.description, /advertising analytics/);
       panel = await context.newPage();
       await panel.goto(`chrome-extension://${extId}/popup/popup.html?panel=1&tab=${tabId}`);
       await panel.waitForFunction(() => document.getElementById('page-type').textContent !== '…');
@@ -644,6 +647,9 @@ try {
       await panel.waitForFunction(() => /No AI-eligible questions|0 AI-eligible/.test(document.getElementById('ask-count').textContent));
       const calls = await evaluateOffscreen('retryCalls');
       assert.deepEqual(calls.map((c) => c.provider), ['26b', 'nano', 'nano', '31b']);
+      assert.equal(calls[0].evidence, true);
+      assert.equal(calls[0].employer, true);
+      assert.equal(calls[3].employer, true);
       assert.equal(calls[2].questions.length, 1);
       assert.equal(calls[3].questions.length, 1);
       assert.match(calls[3].questions[0], /San Mateo/);
@@ -652,6 +658,13 @@ try {
       assert.equal(result.gemmaUsage['gemma-4-26b-a4b-it'].requests, 1);
       assert.equal(result.gemmaUsage['gemma-4-31b-it'].requests, 1);
       assert.equal(await page.evaluate(() => window.__submitted), false);
+      const capture = () => ext.evaluate(async tabId => (await chrome.scripting.executeScript({ target: { tabId }, func: () => ({ items: JC.memory.capture(), context: JC.memory.context() }) }))[0].result, tabId);
+      const unchanged = await capture();
+      assert.equal(unchanged.context.company, 'inmobi');
+      assert.ok(!unchanged.items.some(item => /Python project|commuting/i.test(item.question)), 'unedited drafts are not remembered');
+      await page.fill('#s6', 'I personally built and deployed the forecasting project.');
+      assert.ok((await capture()).items.some(item => item.answer === 'I personally built and deployed the forecasting project.'), 'applicant corrections may be remembered');
+
 
       // Configure Z.ai independently and exercise its tracked offscreen request path.
       await panel.close(); panel = null;

@@ -132,6 +132,8 @@
     return true;
   }
 
+  const attachedFiles = new WeakMap();
+
   function attachFile(input, file) {
     if (!file || !file.dataBase64) return false;
     const bin = atob(file.dataBase64);
@@ -141,6 +143,7 @@
     const dt = new DataTransfer();
     dt.items.add(f);
     input.files = dt.files;
+    attachedFiles.set(input, { file: input.files[0], dataBase64: file.dataBase64 });
     fire(input, 'input');
     fire(input, 'change');
     return true;
@@ -188,6 +191,14 @@
     const profileWins = opts.profileWins !== false;
     const combos = [];
     const files = opts.files || {};
+    const keepFile = (f, kind) => {
+      if (!f.hasValue || opts.overwrite) return false;
+      const approved = opts.approvedFiles && opts.approvedFiles[kind];
+      if (!approved) return true;
+      const current = f.el.files && f.el.files[0];
+      const previous = attachedFiles.get(f.el);
+      return !!(current && previous && current === previous.file && current.name === approved.name && previous.dataBase64 === approved.dataBase64);
+    };
     const filled = [];
     const skipped = [];
     const needsInput = [];
@@ -206,7 +217,7 @@
       const d = JC.fields.describe(f);
       const kind = f.key === 'coverLetter' ? 'coverLetter' : f.key === 'resume' ? 'resume' : null;
       if (!kind) needsInput.push(Object.assign(d, { reason: 'unrecognized file upload' }));
-      else if (f.hasValue && !opts.overwrite) skipped.push(Object.assign(d, { reason: 'already has a file' }));
+      else if (keepFile(f, kind)) skipped.push(Object.assign(d, { reason: 'already has a file' }));
       else if (files[kind] && attachFile(f.el, files[kind])) {
         filled.push(Object.assign(d, { source: kind, value: files[kind].name }));
         if (kind === 'resume') attached = true;
@@ -233,7 +244,7 @@
           const kind = f.key === 'coverLetter' ? 'coverLetter' : f.key === 'resume' ? 'resume' : null;
           if (!kind) {
             needsInput.push(Object.assign(d, { reason: 'unrecognized file upload' }));
-          } else if (f.hasValue && !opts.overwrite) {
+          } else if (keepFile(f, kind)) {
             skipped.push(Object.assign(d, { reason: 'already has a file' }));
           } else if (files[kind] && attachFile(f.el, files[kind])) {
             filled.push(Object.assign(d, { source: kind, value: files[kind].name }));

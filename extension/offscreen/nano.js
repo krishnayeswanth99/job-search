@@ -1,7 +1,7 @@
 /*
- * Job Copilot: runs Chrome's on-device model (Gemini Nano, Prompt API) for the service worker,
- * which can't use it itself. The tasks (field check, answer check, answers, tailoring) live in
- * src/shared/ai-tasks.js; this page only supplies the model. Everything stays on this computer.
+ * Job Copilot: runs the Prompt API and configured Ollama or Gemma inference for the service worker.
+ * The tasks (field check, answer check, answers, tailoring) live in src/shared/ai-tasks.js.
+ * The service worker persists hosted Gemma usage before each request and after each response.
  */
 const LANG = { expectedInputs: [{ type: 'text', languages: ['en'] }], expectedOutputs: [{ type: 'text', languages: ['en'] }] };
 let session = null;
@@ -36,11 +36,31 @@ async function nanoComplete(prompt, schema) {
   }
 }
 
-chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
+let taskQueue = Promise.resolve();
+chrome.runtime.onMessage.addListener((msg, sender, reply) => {
   if (!msg || msg.target !== 'offscreen' || msg.type !== 'jc:ai') return;
+  if (sender.id !== chrome.runtime.id || (sender.tab && !String(sender.url || '').startsWith(chrome.runtime.getURL('')))) return;
   const task = JC.aiTasks[msg.kind];
   if (!task) return reply({ ok: false, error: 'unknown task ' + msg.kind });
-  task(Object.assign({ small: true, batch: 3 }, msg.args), nanoComplete)
+  const config = msg.config;
+  const guardedTracker = {
+    async reserve(model, body) {
+      // Offscreen documents only have the runtime extension API. The service worker owns storage.
+      const r = await chrome.runtime.sendMessage({ type: 'jc:gemma-reserve', model, apiKey: config.apiKey, tokens: JC.gemmaUsage.estimateInput(body) });
+      if (!r || !r.ok) throw new Error((r && r.error) || 'Could not reserve Gemma usage.');
+      return r.reservation;
+    },
+    async record(reservation, response, status, retryAfter) {
+      const r = await chrome.runtime.sendMessage({ type: 'jc:gemma-record', reservation, response: response && { usageMetadata: response.usageMetadata, error: response.error }, status, retryAfter });
+      if (!r || !r.ok) throw new Error((r && r.error) || 'Could not record Gemma usage.');
+    },
+  };
+  const complete = config && ['ollama', 'gemma'].includes(config.provider) ? JC.llm.completer(config, fetch, guardedTracker) : nanoComplete;
+  // Inference can outlast the worker's idle lifetime; keep its message channel active.
+  const heartbeat = setInterval(() => chrome.runtime.sendMessage({ type: 'jc:ai-heartbeat' }).catch(() => {}), 15000);
+  const running = taskQueue.then(() => task(Object.assign({ small: true, batch: 3 }, msg.args), complete));
+  taskQueue = running.catch(() => {});
+  running
     .then(reply)
     .catch((e) => {
       if (session) {
@@ -50,6 +70,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
         session = null;
       }
       reply({ ok: false, error: String((e && e.message) || e) });
-    });
+    })
+    .finally(() => clearInterval(heartbeat));
   return true;
 });

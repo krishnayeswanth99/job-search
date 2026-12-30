@@ -6,6 +6,7 @@ h2 { font-size: 15px; margin: 0 0 8px; }
 h3 { font-size: 13px; margin: 14px 0 6px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
 .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 8px 12px; }
 label.block, .grid label { display: flex; flex-direction: column; gap: 3px; font-size: 12px; color: var(--muted); margin-bottom: 6px; }
+.grid label[hidden] { display: none; }
 label.check { display: flex; gap: 8px; align-items: center; margin: 6px 0; }
 input:not([type="checkbox"]), textarea, select {
   font: inherit;
@@ -53,3 +54,6 @@ code { background: var(--bg); border: 1px solid var(--line); border-radius: 4px;
 
 .history-entry { border-top: 1px solid var(--border, #ddd); padding-top: 8px; margin-top: 8px; }
 .history-entry label.wide { grid-column: 1 / -1; }
+.gemma-usage-row { padding: 8px 0; border-top: 1px solid var(--line); }
+.gemma-usage-row p { margin: 4px 0; }
+.gemma-usage-row progress { width: 100%; accent-color: var(--accent); }

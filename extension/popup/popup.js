@@ -90,7 +90,7 @@ const SOURCE_TAG = {
   resume: ['resume', 'resume'],
   'saved-answer': ['saved answer', 'profile'],
   override: ['pasted / AI', 'ai'],
-  ai: ['on-device AI', 'ai'],
+  ai: ['AI draft', 'ai'],
   coverLetter: ['file', 'resume'],
 };
 async function renderLive() {
@@ -146,7 +146,20 @@ chrome.storage.onChanged.addListener((ch, area) => {
     clearTimeout(renderLive.t);
     renderLive.t = setTimeout(renderLive, 200);
   }
+  if (area === 'local' && (ch.settings || ch[globalThis.JC.gemmaUsage.STORAGE_KEY])) renderGemmaStatus();
 });
+
+async function renderGemmaStatus() {
+  const JC = globalThis.JC;
+  const stored = await chrome.storage.local.get(['settings', JC.gemmaUsage.STORAGE_KEY]);
+  const config = JC.llm.normalizeConfig(stored.settings && stored.settings.llm);
+  $('gemma-status').hidden = !config || config.provider !== 'gemma';
+  if ($('gemma-status').hidden) return;
+  const state = JC.gemmaUsage.snapshot(stored[JC.gemmaUsage.STORAGE_KEY], config.model, config.limits);
+  $('gemma-status').textContent = `Gemma free tier · ${state.requests.toLocaleString()} / ${state.limits.rpd.toLocaleString()} requests today${state.blocked ? ' · ' + state.blocked : ''}`;
+}
+renderGemmaStatus();
+setInterval(() => { if (!$('gemma-status').hidden) renderGemmaStatus(); }, 5000);
 if (isPanel) {
   // The side panel stays open: follow the tab you switch to, and reload with the page.
   chrome.tabs.onActivated.addListener(() => location.reload());
@@ -213,9 +226,10 @@ async function init() {
   if (d.application || d.pageType === 'job') {
     $('btn-tailor').hidden = false;
     const { drafts } = await chrome.storage.local.get('drafts');
-    const key = await chrome.runtime.sendMessage({ type: 'jc:draft-for-tab', tabId }).then((x) => x && x.key).catch(() => '');
-    const dr = drafts && key && drafts[key];
+    const info = await chrome.runtime.sendMessage({ type: 'jc:draft-for-tab', tabId }).catch(() => null);
+    const dr = drafts && info && drafts[info.key];
     if (dr) $('btn-tailor').textContent = dr.status === 'approved' ? 'Tailored draft approved ✓ (open / edit)' : 'Tailored draft ready: review & approve';
+    else if (info && info.coverLetterRequired) $('btn-tailor').textContent = 'Cover letter required – prepare documents';
   }
   if (isAggregator()) {
     $('btn-queue').hidden = false;
@@ -327,6 +341,20 @@ async function refreshAsk() {
   const qs = await currentQuestions();
   $('ask').hidden = false;
   $('ask-count').textContent = qs.length ? `${qs.length} unanswered` : 'none left';
+  const { settings } = await chrome.storage.local.get('settings');
+  const llm = (settings && settings.llm) || { provider: 'nano' };
+  if (llm.provider === 'rules') {
+    $('btn-ask-local').hidden = true;
+    $('ask-local-note').textContent = 'Local autofill is enabled. Remaining questions need your input or a selected AI model.';
+    return;
+  }
+  if (llm.provider !== 'nano') {
+    $('btn-ask-local').textContent = 'Answer with selected AI model';
+    $('btn-ask-local').hidden = !qs.length;
+    $('ask-local-note').textContent = llm.provider === 'ollama' ? `Local model: ${llm.model || 'choose one in options'}` : 'Using the AI provider selected in options.';
+    return;
+  }
+  $('btn-ask-local').textContent = 'Answer with on-device AI (free, private)';
   // Chrome's built-in on-device model (Gemini Nano, Prompt API): free, runs locally, no account.
   const avail = typeof LanguageModel !== 'undefined' ? await LanguageModel.availability({ expectedInputs: [{ type: 'text', languages: ['en'] }], expectedOutputs: [{ type: 'text', languages: ['en'] }] }).catch(() => 'unavailable') : 'unavailable';
   $('btn-ask-local').hidden = avail === 'unavailable' || !qs.length;
@@ -344,6 +372,21 @@ $('btn-ask-local').addEventListener('click', async () => {
   if (!qs.length) return;
   $('btn-ask-local').disabled = true;
   const status = (t) => ($('ask-status').textContent = t);
+  const { settings } = await chrome.storage.local.get('settings');
+  if (settings && settings.llm && settings.llm.provider !== 'nano') {
+    status('Answering with your selected model…');
+    try {
+      const r = await chrome.runtime.sendMessage({ type: 'jc:ai-answer-open', tabId });
+      if (!r || !r.ok) throw new Error((r && r.error) || 'No reply from the model.');
+      status(`AI drafted ${r.answered} answer(s). Review them before submitting.${r.askMe && r.askMe.length ? ' Still needs your input: ' + r.askMe.join('; ') : ''}${r.problems && r.problems.length ? ' ' + r.problems.join(' | ') : ''}`);
+    } catch (e) {
+      status('AI could not answer: ' + (e.message || e));
+    } finally {
+      $('btn-ask-local').disabled = false;
+      refreshAsk();
+    }
+    return;
+  }
   let session;
   const lang = { expectedInputs: [{ type: 'text', languages: ['en'] }], expectedOutputs: [{ type: 'text', languages: ['en'] }] };
   const monitor = (m) => m.addEventListener('downloadprogress', (e) => status(`Downloading Chrome's on-device model: ${Math.round((e.loaded || 0) * 100)}% (one time)…`));

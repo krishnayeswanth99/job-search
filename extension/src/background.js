@@ -5,7 +5,9 @@
  * - Fetches local files for attachFile (localhost only).
  * - Maintains the toolbar badge.
  */
-importScripts('shared/config.js', 'shared/profile-schema.js', 'shared/field-rules.js', 'shared/ask-prompt.js', 'shared/nano-check.js', 'shared/draft.js', 'shared/ai-tasks.js', 'shared/llm.js', 'shared/pdf-writer.js');
+importScripts('shared/config.js', 'shared/profile-schema.js', 'shared/field-rules.js', 'shared/ask-prompt.js', 'shared/nano-check.js', 'shared/draft.js', 'shared/ai-tasks.js', 'shared/llm.js', 'shared/gemma-usage.js', 'shared/pdf-writer.js');
+
+const gemmaTracker = self.JC.gemmaUsage.createTracker(chrome.storage.local);
 
 const FRAME_CMDS = new Set(['startApplication', 'nextStep', 'ping', 'detect', 'extractJobs', 'loadMoreJobs', 'resolveApplyLinks', 'stopResolve', 'extractJob', 'scanForm', 'autofill', 'fillField', 'attachFile', 'followApply', 'reviewFix', 'showField', 'flagFields']);
 
@@ -606,7 +608,7 @@ async function ensureOffscreen() {
   offscreenReady =
     offscreenReady ||
     chrome.offscreen
-      .createDocument({ url: 'offscreen/nano.html', reasons: ['DOM_PARSER'], justification: "Run Chrome's on-device model to double-check autofilled answers" })
+      .createDocument({ url: 'offscreen/nano.html', reasons: ['DOM_PARSER'], justification: 'Run application AI tasks while the service worker is idle' })
       .catch((e) => {
         if (!/single offscreen|already/i.test(String(e))) throw e;
       })
@@ -622,20 +624,25 @@ async function llmConfig() {
     c.apiKey = c.apiKey || (claudeApi && claudeApi.apiKey) || '';
     c.model = c.model || (claudeApi && claudeApi.model) || 'claude-haiku-5-5';
   }
-  return c;
+  return self.JC.llm.normalizeConfig(c);
 }
 
 /**
- * Run an AI task (src/shared/ai-tasks.js) on the chosen model: Gemini Nano in the offscreen page,
- * anything else over HTTP from here. End-to-end tests store a canned reply (__testNanoReply).
+ * Run an AI task (src/shared/ai-tasks.js) on the chosen model. Nano, Ollama and tracked Gemma run
+ * in the offscreen page; other HTTP providers run here. Tests can store a canned Nano reply.
  */
 async function runAI(kind, args) {
   const cfg = await llmConfig();
   const { __testNanoReply } = await chrome.storage.local.get('__testNanoReply');
   args = Object.assign({ testReply: __testNanoReply }, args);
-  if (cfg.provider === 'nano' || args.testReply) {
+  if (cfg.provider === 'rules' && !args.testReply) {
+    if (kind === 'ping') return { ok: true, reply: 'Local rules ready', ms: 0 };
+    if (kind === 'tailor') return { ok: true, draft: self.JC.draft.fromProfile(args.profile, args.job, args.resumeText, args.documents) };
+    return { ok: false, error: 'No language model is selected.' };
+  }
+  if (cfg.provider === 'nano' || cfg.provider === 'ollama' || cfg.provider === 'gemma' || args.testReply) {
     await ensureOffscreen();
-    return chrome.runtime.sendMessage({ target: 'offscreen', type: 'jc:ai', kind, args });
+    return chrome.runtime.sendMessage({ target: 'offscreen', type: 'jc:ai', kind, args, config: ['ollama', 'gemma'].includes(cfg.provider) ? cfg : undefined });
   }
   try {
     return await self.JC.aiTasks[kind](Object.assign({ batch: 8, small: false }, args), self.JC.llm.completer(cfg));
@@ -648,7 +655,7 @@ let aiQueue = Promise.resolve();
 function aiCheck(tabId, review) {
   aiQueue = aiQueue.then(async () => {
     const { settings, profile } = await chrome.storage.local.get(['settings', 'profile']);
-    if ((settings && settings.aiCheck === false) || !profile) return;
+    if ((settings && (settings.aiCheck === false || settings.llm?.provider === 'rules')) || !profile) return;
     const t0 = Date.now();
     let res;
     try {
@@ -680,12 +687,12 @@ async function jobFor(tabId) {
   const h = (here && here.job) || {};
   const kept = (await getApplying(tabId)) || {};
   const description = (h.description || '').length >= 300 ? h.description : kept.description || h.description || '';
-  return { title: kept.title || h.title || '', company: kept.company || h.company || '', description };
+  return { title: kept.title || h.title || '', company: kept.company || h.company || '', description, url: h.url || '' };
 }
 function aiVerify(tabId, items) {
   aiQueue = aiQueue.then(async () => {
     const { settings, profile, resumeText } = await chrome.storage.local.get(['settings', 'profile', 'resumeText']);
-    if ((settings && settings.aiCheck === false) || !profile) return;
+    if ((settings && (settings.aiCheck === false || settings.llm?.provider === 'rules')) || !profile) return;
     const seen = verified.get(tabId) || new Set();
     verified.set(tabId, seen);
     const fresh = items.filter((it) => !seen.has(it.selector + '|' + it.value));
@@ -722,7 +729,7 @@ const aiAnswerPending = new Map(); // tabId -> Promise<{ answered }>
 async function aiAnswer(tabId, needsInput) {
   await aiQueue.catch(() => {}); // after the on-device check
   const { settings, profile, resumeText } = await chrome.storage.local.get(['settings', 'profile', 'resumeText']);
-  if ((settings && settings.aiAnswer === false) || !profile) return { answered: 0 };
+  if ((settings && (settings.aiAnswer === false || settings.llm?.provider === 'rules')) || !profile) return { answered: 0 };
   const questions = self.JC.ask.autoQuestionsFrom(needsInput).slice(0, 12);
   if (!questions.length) return { answered: 0 };
   const t0 = Date.now();
@@ -770,7 +777,7 @@ async function runCommand(tabId, cmd, payload, origin) {
     const kept = await getApplying(tabId);
     if (!payload.jobDesc && kept && kept.description) payload.jobDesc = kept.description;
     // An approved tailored draft for this job: fill and attach from it.
-    if (!payload.draftKey) payload.draftKey = await draftKeyFor(tabId);
+    payload.draftKey = await draftKeyFor(tabId);
   }
   const out = merge(cmd, await runInFrames(tabId, cmd, payload));
   if (cmd === 'autofill') {
@@ -850,11 +857,34 @@ async function rememberAnswers(items, ctx) {
 
 // Extension pages (popup, options) vs. content scripts running in web pages.
 const isExtensionPage = (sender) => sender.id === chrome.runtime.id && String(sender.url || '').startsWith(chrome.runtime.getURL(''));
+let settingsWrites = Promise.resolve();
 
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (msg && (msg.target === 'offscreen' || /^jc:(draft-|llm-test)/.test(msg.type || ''))) return false; // handled elsewhere
   (async () => {
     const fromExt = isExtensionPage(sender);
+    if (msg.type === 'jc:ai-heartbeat' && fromExt) return { ok: true };
+    if (fromExt && sender.url === chrome.runtime.getURL('offscreen/nano.html')) {
+      if (msg.type === 'jc:gemma-reserve') {
+        const current = await llmConfig();
+        if (current.provider !== 'gemma' || current.model !== msg.model || current.apiKey !== msg.apiKey) throw new Error('Gemma settings changed. Retry with the selected model.');
+        const reservation = await gemmaTracker.reserveTokens(msg.model, msg.tokens, current.limits);
+        return { ok: true, reservation };
+      }
+      if (msg.type === 'jc:gemma-record') {
+        await gemmaTracker.record(msg.reservation, msg.response, msg.status, msg.retryAfter);
+        return { ok: true };
+      }
+    }
+    if (msg.type === 'jc:settings-patch' && fromExt) {
+      const write = settingsWrites.then(async () => {
+        const { settings } = await chrome.storage.local.get('settings');
+        await chrome.storage.local.set({ settings: { ...settings, ...msg.patch } });
+        return { ok: true };
+      });
+      settingsWrites = write.catch(() => {});
+      return write;
+    }
     if (msg.type === 'jc:status' && sender.tab && !fromExt) {
       if (sender.frameId === 0) await setBadge(sender.tab.id, msg.status);
       return { ok: true };
@@ -998,6 +1028,18 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     if (msg.type === 'jc:popup' && fromExt) {
       return runCommand(msg.tabId, msg.cmd, msg.payload, 'popup');
     }
+    if (msg.type === 'jc:ai-answer-open' && fromExt) {
+      const { profile, resumeText } = await chrome.storage.local.get(['profile', 'resumeText']);
+      if (!profile) return { ok: false, error: 'Add your profile in options first.' };
+      const scan = await runCommand(msg.tabId, 'scanForm', {}, 'popup');
+      const questions = self.JC.ask.autoQuestionsFrom(scan.fields || []);
+      const job = await jobFor(msg.tabId);
+      const res = await runAI('answer', { questions, job, profile: self.JC.normalizeProfile(profile), resumeText });
+      if (!res || !res.ok) return res || { ok: false, error: 'No reply from the model.' };
+      const answered = Object.keys(res.overrides || {}).length;
+      const fill = answered ? await runCommand(msg.tabId, 'autofill', { overrides: res.overrides, overrideSource: 'ai', aiPass: true }, 'popup') : null;
+      return { ok: true, answered, filledCount: (fill && fill.filledCount) || 0, askMe: res.askMe, problems: res.problems };
+    }
     return { ok: false, error: 'unknown message' };
   })()
     .then(sendResponse)
@@ -1034,20 +1076,29 @@ async function draftKeyFor(tabId) {
   const a = await getApplying(tabId);
   if (a && a.key) return a.key;
   const tab = await chrome.tabs.get(tabId).catch(() => null);
-  return tab && tab.url ? pathOf(tab.url) : '';
+  if (!tab || !tab.url) return '';
+  const extracted = await runCommand(tabId, 'extractJob', {}, 'popup').catch(() => null);
+  const job = extracted && extracted.job;
+  // Match the job key passed by followApply, including job-identifying query parameters.
+  return (job && (job.url || (job.jobId && new URL(tab.url).hostname + ':' + job.jobId))) || tab.url.split('#')[0];
 }
 async function getDrafts() {
   return (await chrome.storage.local.get('drafts')).drafts || {};
 }
-async function saveDraft(d) {
-  const all = await getDrafts();
-  all[d.key] = d;
-  const keys = Object.keys(all).sort((a, b) => String(all[a].createdAt).localeCompare(String(all[b].createdAt)));
-  while (keys.length > 40) delete all[keys.shift()];
-  await chrome.storage.local.set({ drafts: all });
-  return d;
+let draftWrites = Promise.resolve();
+function saveDraft(d) {
+  const write = draftWrites.then(async () => {
+    const all = await getDrafts();
+    all[d.key] = d;
+    const keys = Object.keys(all).sort((a, b) => String(all[a].createdAt).localeCompare(String(all[b].createdAt)));
+    while (keys.length > 40) delete all[keys.shift()];
+    await chrome.storage.local.set({ drafts: all });
+    return d;
+  });
+  draftWrites = write.catch(() => {});
+  return write;
 }
-async function createDraft({ tabId, general }) {
+async function createDraft({ tabId, general, documents }) {
   const { profile, resumeText } = await chrome.storage.local.get(['profile', 'resumeText']);
   if (!profile) return { ok: false, error: 'No profile yet: add it in options first.' };
   let job = null;
@@ -1058,9 +1109,21 @@ async function createDraft({ tabId, general }) {
     if (!job.title && !(job.description || '').trim()) return { ok: false, error: "Couldn't read this job. Open the job posting (or the application opened from it) and try again." };
   }
   const t0 = Date.now();
-  const res = await runAI('tailor', { profile: self.JC.normalizeProfile(profile), resumeText, job: job && Object.assign({ key }, job) });
+  documents = self.JC.draft.documentsOf(documents);
+  if (!documents.resume && !documents.coverLetter) return { ok: false, error: 'Select a resume or cover letter.' };
+  const cfg = await llmConfig();
+  const draftJob = job && Object.assign({ key }, job);
+  let res = await runAI('tailor', { profile: self.JC.normalizeProfile(profile), resumeText, job: draftJob, documents }).catch((e) => ({ ok: false, error: String(e.message || e) }));
+  let provider = cfg.provider;
+  if ((!res || !res.ok) && ['nano', 'gemma'].includes(cfg.provider)) {
+    const fallback = self.JC.draft.fromProfile(profile, draftJob, resumeText, documents);
+    const model = cfg.provider === 'gemma' ? 'Gemma' : 'Chrome AI';
+    fallback.warnings.unshift(`${model} could not write the draft (${(res && res.error) || 'no reply'}). Used local profile text and templates instead.`);
+    res = { ok: true, draft: fallback };
+    provider = 'rules';
+  }
   if (!res || !res.ok) return { ok: false, error: (res && res.error) || 'no reply from the model' };
-  const d = Object.assign(res.draft, { key, ms: Date.now() - t0, model: (await llmConfig()).provider });
+  const d = Object.assign(res.draft, { key, ms: Date.now() - t0, model: provider });
   if (job && (job.description || '').length < 200) d.warnings.unshift("This page shows little or none of the job description, so the draft is tailored mostly to the title. Open the job posting and write it again for a better fit.");
   if (tabId) debugAdd(tabId, { type: 'extension-step', detail: { step: 'tailored draft written', key, ms: d.ms, bullets: d.experience.reduce((n, e) => n + e.bullets.length, 0), warnings: d.warnings } });
   return { ok: true, draft: await saveDraft(d) };
@@ -1073,13 +1136,18 @@ async function approveDraft(d) {
   const { profile } = await chrome.storage.local.get('profile');
   const p = self.JC.normalizeProfile(profile);
   const doc = self.JC.draft.resumeDoc(p, d);
-  const resume = self.JC.pdf.resume(doc);
-  const files = { resume: { name: fileName(doc.name, 'Resume', d.job && d.job.company), type: 'application/pdf', size: resume.length, dataBase64: self.JC.pdf.toBase64(resume) } };
-  if (d.coverLetter) {
+  const documents = self.JC.draft.documentsForDraft(d);
+  const files = {};
+  if (documents.resume) {
+    const resume = self.JC.pdf.resume(doc);
+    files.resume = { name: fileName(doc.name, 'Resume', d.job && d.job.company), type: 'application/pdf', size: resume.length, dataBase64: self.JC.pdf.toBase64(resume) };
+  }
+  if (documents.coverLetter && String(d.coverLetter || '').trim()) {
     const letter = self.JC.pdf.letter({ name: doc.name, contact: doc.contact.slice(0, 3), body: d.coverLetter });
     files.coverLetter = { name: fileName(doc.name, 'Cover-Letter', d.job && d.job.company), type: 'application/pdf', size: letter.length, dataBase64: self.JC.pdf.toBase64(letter) };
   }
-  return saveDraft(Object.assign({}, d, { status: 'approved', approvedAt: new Date().toISOString(), files }));
+  if (!Object.keys(files).length || (documents.coverLetter && !files.coverLetter)) throw new Error('Write the selected documents before approving.');
+  return saveDraft(Object.assign({}, d, { documents, status: 'approved', approvedAt: new Date().toISOString(), files }));
 }
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   const fromExt = sender.id === chrome.runtime.id && String(sender.url || '').startsWith(chrome.runtime.getURL(''));
@@ -1089,15 +1157,28 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     if (msg.type === 'jc:draft-for-tab') {
       const key = msg.general ? 'general' : await draftKeyFor(msg.tabId);
       const job = msg.general ? null : await jobFor(msg.tabId).catch(() => null);
-      return { ok: true, key, job, draft: (await getDrafts())[key] || null, model: await llmConfig() };
+      const scan = msg.general ? null : await runCommand(msg.tabId, 'scanForm', {}, 'popup').catch(() => null);
+      const coverLetterRequired = !!(scan && scan.fields && scan.fields.some((f) => f.required && /^(coverLetter|coverLetterText)$/.test(f.profileKey || '') && !f.hasValue));
+      return { ok: true, key, job, draft: (await getDrafts())[key] || null, coverLetterRequired, application: !!(scan && scan.application), model: await llmConfig() };
     }
     if (msg.type === 'jc:draft-create') return createDraft(msg);
     if (msg.type === 'jc:draft-save') return { ok: true, draft: await saveDraft(msg.draft) };
-    if (msg.type === 'jc:draft-approve') return { ok: true, draft: await approveDraft(msg.draft) };
+    if (msg.type === 'jc:draft-approve') {
+      const draft = await approveDraft(msg.draft);
+      let fill = null;
+      if (msg.fill && msg.tabId && await draftKeyFor(msg.tabId) === draft.key) {
+        fill = await runCommand(msg.tabId, 'autofill', {}, 'popup').catch((e) => ({ ok: false, error: String(e.message || e) }));
+      }
+      return { ok: true, draft, fill };
+    }
     if (msg.type === 'jc:draft-delete') {
-      const all = await getDrafts();
-      delete all[msg.key];
-      await chrome.storage.local.set({ drafts: all });
+      const write = draftWrites.then(async () => {
+        const all = await getDrafts();
+        delete all[msg.key];
+        await chrome.storage.local.set({ drafts: all });
+      });
+      draftWrites = write.catch(() => {});
+      await write;
       return { ok: true };
     }
     return { ok: false, error: 'unknown draft message' };

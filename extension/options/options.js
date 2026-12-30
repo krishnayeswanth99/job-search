@@ -259,31 +259,36 @@ $('clear-jobs').addEventListener('click', async () => {
 });
 
 // --------------------------------------------------------------- settings
+function saveSettingsPatch(patch) {
+  return chrome.runtime.sendMessage({ type: 'jc:settings-patch', patch }).then((result) => {
+    if (!result || !result.ok) throw new Error((result && result.error) || 'Could not save settings.');
+    return result;
+  });
+}
 async function renderSettings() {
   const { settings } = await chrome.storage.local.get('settings');
   const s = Object.assign({}, JC.DEFAULT_SETTINGS, settings || {});
   for (const k of ['bridgeEnabled', 'bridgeAutofill', 'showBadge', 'rememberAnswers', 'answerAppliedPrompt', 'autoContinue', 'autoFillOpened', 'profileWins', 'learnFromOtherAutofill', 'aiCheck', 'autoNext', 'openSidePanel', 'aiAnswer']) {
     $(k).checked = !!s[k];
     $(k).onchange = async () => {
-      s[k] = $(k).checked;
-      await chrome.storage.local.set({ settings: s });
+      await saveSettingsPatch({ [k]: $(k).checked });
       flash('Saved');
     };
   }
   // Real clicks need Chrome's optional "debugger" permission, requested when the box is ticked.
   $('realClicks').checked = !!s.realClicks;
   $('realClicks').onchange = async () => {
-    s.realClicks = $('realClicks').checked;
-    await chrome.storage.local.set({ settings: s });
-    flash(s.realClicks ? 'Real clicks on' : 'Real clicks off');
+    const realClicks = $('realClicks').checked;
+    await saveSettingsPatch({ realClicks });
+    flash(realClicks ? 'Real clicks on' : 'Real clicks off');
   };
   renderLearned();
   $('trustedDomains').value = (s.trustedDomains || []).join('\n');
   $('trustedDomains').oninput = () => {
     clearTimeout(renderSettings.t);
     renderSettings.t = setTimeout(async () => {
-      s.trustedDomains = $('trustedDomains').value.split(/[\s,]+/).map((d) => d.trim().toLowerCase().replace(/^https?:\/\//, '').replace(/\/.*$/, '')).filter(Boolean);
-      await chrome.storage.local.set({ settings: s });
+      const trustedDomains = $('trustedDomains').value.split(/[\s,]+/).map((d) => d.trim().toLowerCase().replace(/^https?:\/\//, '').replace(/\/.*$/, '')).filter(Boolean);
+      await saveSettingsPatch({ trustedDomains });
       flash('Saved');
     }, 400);
   };
@@ -348,39 +353,110 @@ async function renderLearned() {
 // ------------------------------------------------------------ AI model
 async function renderModel() {
   const { settings } = await chrome.storage.local.get('settings');
-  const llm = Object.assign({ provider: 'nano' }, (settings && settings.llm) || {});
+  const llm = JC.llm.normalizeConfig(Object.assign({ provider: 'nano' }, (settings && settings.llm) || {}));
   $('llm-provider').replaceChildren(...JC.llm.PROVIDERS.map((p) => el('option', { value: p.id }, p.name)));
   $('llm-provider').value = llm.provider;
-  if (!$('llm-preset').options.length || $('llm-preset').options.length === 1)
-    for (const [id, p] of Object.entries(JC.llm.PRESETS)) $('llm-preset').append(el('option', { value: id }, p.label));
   $('llm-baseUrl').value = llm.baseUrl || '';
   $('llm-model').value = llm.model || '';
   $('llm-apiKey').value = llm.apiKey || '';
-  $('llm-openai').hidden = llm.provider !== 'openai';
-  $('llm-claude-note').hidden = llm.provider !== 'claude';
+  if (llm.provider === 'gemma') {
+    $('gemma-model').value = JC.llm.GEMMA_MODELS.includes(llm.model) ? llm.model : '';
+    $('gemma-apiKey').value = llm.apiKey || '';
+  }
+  const limits = JC.gemmaUsage.limitsOf(llm.provider === 'gemma' ? llm.limits : undefined);
+  for (const [key, value] of Object.entries(limits)) $(`gemma-${key}`).value = value;
+  renderModelFields(llm.provider);
 }
-async function saveModel() {
-  const { settings } = await chrome.storage.local.get('settings');
-  const s = Object.assign({}, settings || {});
-  s.llm = { provider: $('llm-provider').value, baseUrl: $('llm-baseUrl').value.trim(), model: $('llm-model').value.trim(), apiKey: $('llm-apiKey').value.trim() };
-  if (s.llm.provider !== 'openai') s.llm = { provider: s.llm.provider };
-  await chrome.storage.local.set({ settings: s });
-  $('llm-openai').hidden = s.llm.provider !== 'openai';
-  $('llm-claude-note').hidden = s.llm.provider !== 'claude';
-  flash('Saved');
+function renderModelFields(provider) {
+  const native = provider === 'ollama';
+  $('llm-preset').replaceChildren(el('option', { value: '' }, 'Choose one, or fill in below'));
+  for (const [id, p] of Object.entries(JC.llm.PRESETS)) {
+    if ((p.provider || 'openai') === provider) $('llm-preset').append(el('option', { value: id }, p.label));
+  }
+  $('llm-openai').hidden = !native && provider !== 'openai';
+  $('llm-address-label').hidden = native;
+  $('llm-key-label').hidden = native;
+  $('llm-ollama-note').hidden = !native;
+  $('llm-claude-note').hidden = provider !== 'claude';
+  $('llm-gemma').hidden = provider !== 'gemma';
+  if (provider === 'gemma') renderGemmaUsage();
 }
-for (const id of ['llm-provider', 'llm-baseUrl', 'llm-model', 'llm-apiKey']) $(id).addEventListener('change', saveModel);
+function gemmaLimits() {
+  return JC.gemmaUsage.limitsOf(Object.fromEntries(Object.keys(JC.gemmaUsage.LIMITS).map((key) => [key, $(`gemma-${key}`).value])));
+}
+
+async function renderGemmaUsage() {
+  if ($('llm-provider').value !== 'gemma') return;
+  const stored = await chrome.storage.local.get(JC.gemmaUsage.STORAGE_KEY);
+  const caps = gemmaLimits();
+  const usage = stored[JC.gemmaUsage.STORAGE_KEY];
+  $('gemma-usage').replaceChildren(...JC.llm.GEMMA_MODELS.map((model) => {
+    const state = JC.gemmaUsage.snapshot(usage, model, caps);
+    const progress = el('progress', { max: Math.max(1, caps.rpd), value: Math.min(state.requests, Math.max(1, caps.rpd)), 'aria-label': `${model} daily requests` });
+    return el('div', { class: 'gemma-usage-row' },
+      el('strong', {}, model),
+      el('p', { class: 'small' }, `${state.requests.toLocaleString()} / ${caps.rpd.toLocaleString()} requests today`),
+      progress,
+      el('p', { class: 'muted small' }, `Last minute: ${state.rpm} / ${caps.rpm} requests · ${state.tpm.toLocaleString()} / ${caps.tpm.toLocaleString()} input tokens`),
+      el('p', { class: 'muted small' }, `Today: ${state.inputTokens.toLocaleString()} input tokens${state.estimated ? ` (${state.estimated} request estimates included)` : ''} · ${state.outputTokens.toLocaleString()} reported output tokens`),
+      state.blocked ? el('p', { class: 'warn-text small' }, state.blocked) : null);
+  }));
+}
+
+let modelWrites = Promise.resolve();
+function saveModel() {
+  const provider = $('llm-provider').value;
+  let llm = { provider };
+  if (provider === 'openai') llm = { provider, baseUrl: $('llm-baseUrl').value.trim(), model: $('llm-model').value.trim(), apiKey: $('llm-apiKey').value.trim() };
+  if (provider === 'ollama') llm.model = $('llm-model').value.trim();
+  if (provider === 'gemma') llm = { provider, model: $('gemma-model').value, apiKey: $('gemma-apiKey').value.trim(), limits: gemmaLimits() };
+  const write = modelWrites.then(async () => {
+    await saveSettingsPatch({ llm });
+    flash('Saved');
+  });
+  modelWrites = write.catch(() => {});
+  return write;
+}
+$('llm-provider').addEventListener('change', () => {
+  const provider = $('llm-provider').value;
+  $('llm-baseUrl').value = '';
+  $('llm-apiKey').value = '';
+  $('llm-model').value = provider === 'ollama' ? JC.llm.PRESETS['ollama-qwen3'].model : '';
+  renderModelFields(provider);
+  saveModel();
+});
+for (const id of ['llm-baseUrl', 'llm-model', 'llm-apiKey']) $(id).addEventListener('change', saveModel);
+for (const id of ['gemma-model', 'gemma-apiKey', 'gemma-rpd', 'gemma-rpm', 'gemma-tpm']) $(id).addEventListener('change', () => {
+  const limits = gemmaLimits();
+  for (const [key, value] of Object.entries(limits)) $(`gemma-${key}`).value = value;
+  saveModel();
+  renderGemmaUsage();
+});
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area === 'local' && changes[JC.gemmaUsage.STORAGE_KEY]) renderGemmaUsage();
+});
+setInterval(renderGemmaUsage, 5000);
 $('llm-preset').addEventListener('change', () => {
   const p = JC.llm.PRESETS[$('llm-preset').value];
   if (!p) return;
-  $('llm-baseUrl').value = p.baseUrl;
+  if ($('llm-baseUrl').value !== (p.baseUrl || '')) $('llm-apiKey').value = '';
+  $('llm-baseUrl').value = p.baseUrl || '';
   $('llm-model').value = p.model;
   saveModel();
 });
 $('llm-test').addEventListener('click', async () => {
   $('llm-status').textContent = 'Asking the model…';
-  const r = await chrome.runtime.sendMessage({ type: 'jc:llm-test' });
-  $('llm-status').textContent = r && r.ok ? `Works (${r.ms} ms): "${String(r.reply).slice(0, 80)}"` : `Didn't work: ${(r && r.error) || 'no reply'}`;
+  $('llm-test').disabled = true;
+  try {
+    await saveModel();
+    const r = await chrome.runtime.sendMessage({ type: 'jc:llm-test' });
+    $('llm-status').textContent = r && r.ok ? `Works (${r.ms} ms): "${String(r.reply).slice(0, 80)}"` : `Didn't work: ${(r && r.error) || 'no reply'}`;
+  } catch (error) {
+    $('llm-status').textContent = error.message || String(error);
+  } finally {
+    $('llm-test').disabled = false;
+    renderGemmaUsage();
+  }
 });
 $('build-resume').addEventListener('click', () => chrome.tabs.create({ url: chrome.runtime.getURL('draft/draft.html?general=1') }));
 renderModel();

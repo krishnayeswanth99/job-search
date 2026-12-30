@@ -636,7 +636,7 @@
   /** Why a classified field was left empty, in words Claude can act on. */
   function emptyReason(key, period, profile) {
     const w = (profile && profile.work) || {};
-    if (key === 'coverLetterText') return 'cover letter: click "Tailor resume & cover letter" in the side panel, review the draft, then Approve';
+    if (key === 'coverLetterText') return 'cover letter: click "Prepare resume or cover letter" in the side panel, review the draft, then Approve';
     if (key === 'currentPay') return 'asks for current/previous pay: leave blank if optional, otherwise ask the user';
     if (key === 'desiredPay') {
       if (period === 'unknown') return 'pay question does not say hourly or annual: ask the user';

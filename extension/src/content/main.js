@@ -127,15 +127,17 @@
           // An approved tailored draft for this job: its bullets, summary, skills and cover letter
           // fill the form, and its PDFs are what gets attached.
           const draft = payload.draftKey && got.drafts && got.drafts[payload.draftKey];
+          const approvedFiles = {};
           if (profile && draft && draft.status === 'approved' && JC.draft) {
+            const documents = JC.draft.documentsForDraft(draft);
             profile = JC.draft.applyToProfile(profile, draft);
-            if (draft.files && draft.files.resume) resume = draft.files.resume;
-            if (draft.files && draft.files.coverLetter) coverLetter = draft.files.coverLetter;
+            if (documents.resume && draft.files && draft.files.resume) resume = approvedFiles.resume = draft.files.resume;
+            if (documents.coverLetter && draft.files && draft.files.coverLetter) coverLetter = approvedFiles.coverLetter = draft.files.coverLetter;
           }
           if (!profile) return { ok: false, frame: location.href, error: 'No profile saved in Job Copilot. Open the options page and import profile.json.' };
           const files = { resume: payload.files?.resume || resume, coverLetter: payload.files?.coverLetter || coverLetter };
           const st = await settings();
-          const run = () => JC.autofill.autofill({ profile, files, overrides: payload.overrides, overrideSource: payload.overrideSource, jobDesc: payload.jobDesc || (() => { try { return (JC.extract.job() || {}).description || ''; } catch (_) { return ''; } })(), overwrite: !!payload.overwrite, resumeText, profileWins: st.profileWins !== false });
+          const run = () => JC.autofill.autofill({ profile, files, approvedFiles: payload.aiPass ? {} : approvedFiles, overrides: payload.overrides, overrideSource: payload.overrideSource, jobDesc: payload.jobDesc || (() => { try { return (JC.extract.job() || {}).description || ''; } catch (_) { return ''; } })(), overwrite: !!payload.overwrite, resumeText, profileWins: st.profileWins !== false });
           const r = await (JC.learn ? JC.learn.ours(run) : run());
           return Object.assign({ ok: true }, r);
         }
@@ -157,7 +159,7 @@
             const t = el.type === 'radio' || el.type === 'checkbox' ? el.closest('fieldset, [role="radiogroup"], .field') || el : el;
             t.style.outline = fl.verdict === 'wrong' ? '2px solid #dc2626' : '2px dashed #d97706';
             t.style.outlineOffset = '2px';
-            t.title = fl.verdict === 'wrong' ? "Job Copilot: the on-device AI thinks this answer doesn't match your profile or resume. Please check it." : "Job Copilot: the on-device AI couldn't confirm this answer from your profile or resume. Please check it.";
+            t.title = fl.verdict === 'wrong' ? "Job Copilot: the selected AI thinks this answer doesn't match your profile or resume. Please check it." : "Job Copilot: the selected AI couldn't confirm this answer from your profile or resume. Please check it.";
             const clear = () => {
               t.style.outline = '';
               t.title = '';

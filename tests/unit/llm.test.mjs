@@ -42,3 +42,19 @@ test('completer falls back from JSON-schema mode when a server rejects it', asyn
   assert.equal(text, '{"ok":true}');
   assert.deepEqual(calls, ['json_schema', 'json_object']);
 });
+
+test('native Ollama sends constrained JSON with a limited context and disabled thinking', async () => {
+  const cfg = { provider: 'ollama', model: 'qwen3:1.7b' };
+  const schema = { type: 'object', properties: { answer: { type: 'string' } } };
+  const request = L.buildRequest(cfg, 'hi', schema);
+  const body = JSON.parse(request.init.body);
+  assert.equal(request.url, 'http://localhost:11434/api/chat');
+  assert.deepEqual(body.format, schema);
+  assert.equal(body.stream, false);
+  assert.equal(body.think, false);
+  assert.equal(body.options.num_ctx, 8192);
+  assert.equal(JSON.parse(L.buildRequest(cfg, 'hi', schema, 1).init.body).format, 'json');
+  assert.equal(L.readResponse(cfg, { message: { thinking: 'private', content: '{"answer":"yes"}' } }), '{"answer":"yes"}');
+  assert.match(L.problem({ provider: 'ollama', model: 'qwen:cloud' }), /local model/);
+  assert.throws(() => L.readResponse(cfg, { done_reason: 'length', message: { content: '{' } }), /output limit/);
+});

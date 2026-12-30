@@ -7,7 +7,7 @@ Job Copilot uses a language model for four jobs:
 | **Field check** | Says which profile field fits each filled box ("Middle Name" is not your full name) | After every autofill |
 | **Answer check** | Says ok / wrong / unsure for each answer that wasn't copied straight from your profile | After every autofill |
 | **Answers** | Drafts answers to questions left open, from your profile and resume only | After every autofill |
-| **Tailoring** | Writes a tailored resume (summary, bullets per job, skills) and a cover letter for one job | When you click **Tailor resume & cover letter** |
+| **Tailoring** | Writes a tailored resume (summary, bullets per job, skills), a cover letter, or both | When you click **Prepare resume or cover letter** |
 
 Pick the model in **Options → AI model**. **Test the model** sends a one-line prompt and shows the reply.
 
@@ -16,6 +16,8 @@ Pick the model in **Options → AI model**. **Test the model** sends a one-line 
 | Model | Cost | Privacy | Quality | Setup |
 |---|---|---|---|---|
 | **Chrome's on-device AI (Gemini Nano)** (default) | free | never leaves your computer | fine for checks and short answers, weak for tailoring | none (Chrome downloads it once) |
+| **No language model** | free | stays on your computer | deterministic field filling, keyword-ranked resume and editable cover-letter template | none |
+| **Hosted Google Gemma 4** | free-only models | sent to Google | candidate for checks, questions and documents; local quota tracking | Google AI Studio API key from a free-tier project |
 | **Ollama / LM Studio** on your computer | free | never leaves your computer | good with a 7-8B instruct model | install + one setting (below) |
 | **Google Gemini API, Groq, OpenRouter** | free tiers available | sent to that service | good to excellent | API key |
 | **OpenAI and other paid APIs** | per use | sent to that service | good to excellent | API key |
@@ -25,26 +27,41 @@ Never sent to any model: diversity answers (gender, race, veteran, disability, o
 Sent: your profile (name, contact, links, work history and details, schools, skills, languages, saved answers), the
 resume lines relevant to the questions, and the job description.
 
-## Small laptops (8 GB, e.g. MacBook Air M2 8 GB)
+## Low-resource computers
 
-Memory is shared by macOS, Chrome and the model, so:
+Choose **No language model** when running a local model would slow the computer down. Autofill, resume attachments, saved answers, form navigation and evidence-based questions continue to work. The document editor can rank existing resume bullets and skills against the job and create a factual cover-letter template. Unknown questions are left for the user. If Chrome's selected on-device model cannot generate a draft, the editor uses these local templates and explains the fallback.
 
-- **Gemini Nano** may not be offered on 8 GB machines. Check `chrome://on-device-internals`: it shows whether the model
-  is ready, downloading or not supported on this device.
-- **Ollama:** use a ~3B model; 7-8B models need ~5 GB and make an 8 GB Mac swap while Chrome is open.
+For flexible answers and polished documents without local inference, choose **OpenAI-compatible server → Google Gemini Flash-Lite API**, enter your Google AI Studio API key and test the model. [Gemini 3.5 Flash-Lite](https://aistudio.google.com/docs/models/gemini-3.5-flash-lite) is designed for fast, low-cost document processing and supports structured outputs. A hosted service receives the task's applicant and job data.
 
-  | Model | Memory | Good for |
-  |---|---|---|
-  | `qwen2.5:3b-instruct` (preset "Ollama, small model") | ~2 GB | yes/no and short answers, checks |
-  | `llama3.2:3b` | ~2 GB | similar |
-  | `phi3.5` (preset "Ollama: Phi-3.5 mini") | ~2.3 GB | a bit better reasoning, slower; long context helps tailoring |
+## Gemma 4 free-tier quota tracking
 
-  Fine for answering and checking; tailored resumes and cover letters are noticeably better with a cloud model.
-- **Cloud with no load on your Mac:** the *Google Gemini API* preset (free tier, key from aistudio.google.com), Groq
-  (free tier), OpenRouter models ending in `:free`, or Claude Haiku (cents per day). These receive your profile, the
-  relevant resume lines and the job description.
-- A good split: a small local model day to day, and switch to a cloud model when you click **Tailor resume & cover
-  letter**.
+Under **Options → AI model**, select **Google Gemma 4 (free hosted API with quota tracking)**, then choose `gemma-4-26b-a4b-it` or `gemma-4-31b-it`. Both are hosted by Google, and [Google currently lists their API inference as free](https://aistudio.google.com/docs/pricing#gemma-4). Use an API key issued by a Google AI Studio project with billing disabled to ensure there is no paid usage if Google's pricing changes. The extension cannot verify a project's billing status from an API key.
+
+The default local caps are 14,400 requests daily, 30 requests per minute and 16,000 input tokens per minute **per model** (reported free quotas). Set lower caps to match your [actual project limits](https://aistudio.google.com/rate-limit). Setting any cap to zero pauses requests. The options page shows each model's usage today and in the last minute, and the side panel shows the active model's daily usage. The counter includes retries, failed requests and model tests and survives browser restarts. Daily counts reset at midnight Pacific. Input tokens are estimated before a request and corrected using Google's usage metadata when available; output tokens are reported separately. Calls from other browsers or apps sharing a project also count against Google's quota but are outside the extension's local counters.
+
+Gemma requests are reserved against the caps before being sent. If a local cap is exceeded, the request is blocked; if Google returns a rate-limit error, the model pauses for the reported interval or daily reset. No paid model or endpoint is selected automatically. Basic autofill continues, and document generation falls back to local profile-based templates when Gemma cannot respond. Existing Google-hosted Gemma model configurations also use the tracked path.
+
+## Optional local model candidates
+
+Ollama runs on macOS, Windows and Linux, using a CPU or a supported GPU. Actual RAM use is higher than the model download size because the runtime, prompt context and browser also need memory. Test the model on your machine before using it for real applications.
+
+| Model | Download size | Suggested use |
+|---|---:|---|
+| [Qwen3 1.7B](https://ollama.com/library/qwen3:1.7b) | 1.4 GB | Low-memory candidate for all tasks; review generated documents carefully. |
+| [Qwen3 4B Instruct](https://ollama.com/library/qwen3:4b-instruct) | 2.5 GB | Candidate for a single local model with more capacity for drafting. |
+| [Qwen3.5 2B](https://ollama.com/library/qwen3.5:2b) | ~2.7 GB | Newer compact candidate to compare. |
+| [Qwen2.5 1.5B Instruct](https://ollama.com/library/qwen2.5:1.5b-instruct) | 986 MB | Lowest-memory preset for simple checks and short answers. |
+| Phi-3.5 mini | 2.2 GB | Existing local alternative. |
+
+Start with Qwen3 1.7B or Qwen2.5 1.5B on a memory-constrained machine. On 8 GB systems, Qwen3 4B Instruct is worth trying if enough memory remains while Chrome runs. Chrome's Gemini Nano may be unavailable on these machines; `chrome://on-device-internals` shows its availability. A larger model or a cloud provider is available when quality matters more than keeping inference local.
+
+Run a repeatable comparison using a fictional applicant and the extension's actual prompts and parsers:
+
+```bash
+npm run test:models -- qwen3:1.7b phi3.5 qwen3:4b-instruct
+```
+
+Pull the models first. The command reports basic correctness checks, latency and the generated text for review. It covers field checking, answer checking, short answers, resume generation and cover-letter generation.
 
 ## Chrome's on-device AI (Gemini Nano)
 
@@ -56,9 +73,9 @@ on-device AI** in the Job Copilot popup: Chrome downloads the model once (a few 
 
 1. Install from ollama.com, then pull a model that follows instructions and writes JSON well:
    ```bash
-   ollama pull qwen2.5:7b-instruct
+   ollama pull qwen3:1.7b
    ```
-   (`llama3.1:8b-instruct` and `mistral-nemo` also work. Bigger is better for tailoring if your computer can run it.)
+   To try the 4B version, run `ollama pull qwen3:4b-instruct`.
 2. Let the extension talk to it. Ollama only accepts requests from websites and extensions you allow:
    ```bash
    OLLAMA_ORIGINS="chrome-extension://*" ollama serve
@@ -67,7 +84,9 @@ on-device AI** in the Job Copilot popup: Chrome downloads the model once (a few 
    ```bash
    launchctl setenv OLLAMA_ORIGINS "chrome-extension://*"
    ```
-3. In **Options → AI model**: Model = *OpenAI-compatible server*, Preset = *Ollama*, and the model name you pulled.
+3. In **Options → AI model**, choose **Ollama (local CPU or GPU)**. Pick the downloaded model from the presets, then click **Test the model**. The native local provider uses a bounded 8K context, short question batches and disabled thinking for more predictable latency. Existing OpenAI-compatible Ollama configurations remain supported.
+
+4. Autofill uses the chosen model for open questions and checks. Use **Prepare resume or cover letter** for optional documents. A required, unanswered cover-letter control on the current form preselects cover-letter generation. Approve the selected drafts before autofill attaches their PDFs. You can use your existing resume for a cover-letter-only application.
 
 ## LM Studio (free, on your computer)
 
@@ -87,6 +106,10 @@ Choose *Claude*. It uses the API key and model from the **Claude API** section o
 resume with Claude"). Haiku is fast and cheap; Sonnet and Opus write better tailored drafts.
 
 ## What Job Copilot sends (for server authors)
+
+**Free Gemma:** `POST https://generativelanguage.googleapis.com/v1beta/models/{approved-model}:generateContent` with the API key in `x-goog-api-key`, a task-specific JSON schema and minimal thinking. Each HTTP attempt is recorded before sending. The response's `usageMetadata` updates input and output token totals, and `candidates[0].content.parts` supplies the text. See [Google's Gemma API guide](https://gemma.ai/deployment/gemini-api/).
+
+**Native Ollama:** `POST http://localhost:11434/api/chat` with `stream: false`, `think: false`, `options.num_ctx: 8192`, and the task schema in `format`. The reply is read from `message.content`. See [Ollama's chat API](https://docs.ollama.com/api/chat).
 
 **OpenAI-compatible:** `POST {address}/chat/completions` with
 

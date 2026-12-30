@@ -12,7 +12,8 @@
     "check": "node scripts/sync-shared.mjs --check && npm run test:unit",
     "package:extension": "node scripts/package-extension.mjs",
     "vendor:sdk": "node scripts/vendor-anthropic-sdk.mjs",
-    "test:live": "node tests/live/ats-smoke.mjs"
+    "test:live": "node tests/live/ats-smoke.mjs",
+    "test:models": "node tests/live/local-models.mjs"
   },
   "license": "MIT",
   "devDependencies": {

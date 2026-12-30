@@ -49,7 +49,7 @@ const ROUTES = {
   'https://acme.wd5.myworkdayjobs.com/en-US/careers/job/New-York-NY/ML-Engineer_123/apply/myExperience?v=skills': fx('workday-experience.html'),
   'https://careers.acme-robotics.example/jobs/data-scientist?v=2': fx('employer-apply-modal.html'),
   'https://job-boards.greenhouse.io/panelco/jobs/1': fx('greenhouse-job.html'),
-  'https://job-boards.greenhouse.io/draftco/jobs/1': fx('greenhouse-job.html').replace('</form>', '<div class="field"><label for="cl">Cover Letter</label><textarea id="cl" name="cover_letter_text"></textarea></div></form>'),
+  'https://job-boards.greenhouse.io/draftco/jobs/1': fx('greenhouse-job.html').replace('</form>', '<div class="field"><label for="cl">Cover Letter</label><textarea id="cl" name="cover_letter_text" required></textarea></div></form>'),
   'https://job-boards.greenhouse.io/acme/jobs/ai-check': '<html><head><meta charset="utf-8"></head><body><form><label for="seg">Segundo nombre</label><input id="seg" name="legalName.fullName"><label for="em">Email</label><input id="em" name="email"></form></body></html>',
   'https://jobs.lever.co/learntest/apply-2': fx('learn-form.html'),
   'https://careers-acme.icims.com/jobs/1234/data-scientist/candidate': fx('icims-like.html'),
@@ -595,8 +595,12 @@ try {
     try {
       const g = await open('https://job-boards.greenhouse.io/draftco/jobs/1');
       const tid = await ext.evaluate(async (url) => (await chrome.tabs.query({ url })).at(0)?.id, g.url());
+      await bridge(g, () => window.jobCopilot.autofill());
+      assert.equal(await g.evaluate(() => resume.files[0].name), 'ada-resume.pdf');
       const pg = await context.newPage();
       await pg.goto(`chrome-extension://${extId}/draft/draft.html?tab=${tid}`);
+      await pg.waitForFunction(() => !document.getElementById('btn-generate').disabled);
+      assert.equal(await pg.isChecked('#make-letter'), true);
       await pg.click('#btn-generate');
       await pg.waitForSelector('#draft:not([hidden]) #experience textarea', { timeout: 20000 }).catch(async (e) => { throw new Error('status: ' + (await pg.textContent('#status')) + ' / model: ' + (await pg.textContent('#model'))); });
       assert.match(await pg.inputValue('#experience textarea'), /40 warehouses/);
@@ -611,9 +615,162 @@ try {
       const v = await g.evaluate(() => ({ cv: resume.files[0] && resume.files[0].name, cl: cl.value }));
       assert.equal(v.cv, d.files.resume.name, JSON.stringify(r.needsInput));
       assert.match(v.cl, /^Dear Acme Team,/);
+      // Clear the combined draft and check that cover-letter-only approval leaves the base resume intact.
+      await pg.click('#btn-clear');
+      await pg.waitForFunction(() => document.getElementById('draft').hidden);
+      await g.reload();
+      await g.waitForFunction(() => !!window.jobCopilot);
+      await pg.uncheck('#make-resume');
+      await pg.click('#btn-generate');
+      await pg.waitForSelector('#draft:not([hidden]) #letter');
+      assert.equal(await pg.locator('#summary-card').isVisible(), false);
+      await pg.click('#btn-approve');
+      await pg.waitForFunction(() => /Approved/.test(document.getElementById('approved').textContent));
+      const onlyLetter = await ext.evaluate(async (key) => (await chrome.storage.local.get('drafts')).drafts[key], d.key);
+      assert.equal(onlyLetter.files.resume, undefined);
+      assert.ok(onlyLetter.files.coverLetter);
+      await ext.evaluate(async (tabId) => chrome.runtime.sendMessage({ type: 'jc:popup', tabId, cmd: 'autofill', payload: {} }), tid);
+      assert.equal(await g.evaluate(() => resume.files[0].name), 'ada-resume.pdf');
+      assert.match(await g.inputValue('#cl'), /^Dear Acme Team,/);
       await pg.close();
     } finally {
       await ext.evaluate(async (s) => { await chrome.storage.local.remove('__testNanoReply'); await chrome.storage.local.set({ profile: s.profile, drafts: s.drafts || {} }); }, saved);
+    }
+  });
+
+  await check('local document draft: cover letter only works with no language model, and approval autofills', async () => {
+    const saved = await ext.evaluate(async () => chrome.storage.local.get(['settings', 'drafts']));
+    await ext.reload();
+    await ext.selectOption('#llm-provider', 'rules');
+    await ext.waitForFunction(async () => (await chrome.storage.local.get('settings')).settings?.llm?.provider === 'rules');
+    await ext.click('#llm-test');
+    await ext.waitForFunction(() => /Local rules ready/.test(document.getElementById('llm-status').textContent));
+    await ext.evaluate(async () => chrome.storage.local.set({ drafts: {} }));
+    try {
+      const g = await open('https://job-boards.greenhouse.io/draftco/jobs/1');
+      const tid = await ext.evaluate(async (url) => (await chrome.tabs.query({ url })).at(-1)?.id, g.url());
+      const pg = await context.newPage();
+      await pg.goto(`chrome-extension://${extId}/draft/draft.html?tab=${tid}`);
+      await pg.waitForFunction(() => !document.getElementById('btn-generate').disabled);
+      assert.match(await pg.textContent('#model'), /Local profile/);
+      assert.equal(await pg.isChecked('#make-letter'), true);
+      await pg.uncheck('#make-resume');
+      await pg.click('#btn-generate');
+      await pg.waitForSelector('#draft:not([hidden]) #letter');
+      assert.match(await pg.inputValue('#letter'), /Ada Lovelace/);
+      await pg.click('#btn-approve');
+      await pg.waitForFunction(() => /Approved and autofilled/.test(document.getElementById('status').textContent));
+      const files = await g.evaluate(() => ({ cv: resume.files[0].name, letter: cl.value }));
+      assert.equal(files.cv, 'ada-resume.pdf');
+      assert.match(files.letter, /Ada Lovelace/);
+      await pg.close();
+      await g.close();
+    } finally {
+      await ext.evaluate(async (s) => chrome.storage.local.set({ settings: s.settings || {}, drafts: s.drafts || {} }), saved);
+    }
+  });
+
+  await check('Gemma usage: options show actual usage, settings preserve the quota and the daily cap blocks further calls', async () => {
+    const saved = await ext.evaluate(async () => chrome.storage.local.get(['settings', 'gemmaUsage', 'drafts']));
+    const opts = await context.newPage();
+    let cdp, session, evaluateOffscreen;
+    try {
+      await ext.evaluate(async () => chrome.storage.local.remove('gemmaUsage'));
+      await opts.goto(`chrome-extension://${extId}/options/options.html`);
+      await opts.selectOption('#llm-provider', 'gemma');
+      await opts.fill('#gemma-apiKey', 'test-key-only');
+      // Start the offscreen document with a zero cap; no network request is allowed.
+      await opts.fill('#gemma-rpd', '0');
+      await opts.click('#llm-test');
+      await opts.waitForFunction(() => !document.getElementById('llm-test').disabled && /Works|Didn't work/.test(document.getElementById('llm-status').textContent));
+      assert.match(await opts.textContent('#llm-status'), /Daily request cap reached/);
+
+      // Offscreen extension documents are not intercepted by Playwright's page routes.
+      // Attach to that document and substitute its fetch before allowing a request.
+      cdp = await context.newCDPSession(opts);
+      const targets = (await cdp.send('Target.getTargets')).targetInfos;
+      const target = targets.find((t) => t.url === `chrome-extension://${extId}/offscreen/nano.html`);
+      assert.ok(target, 'Gemma uses the extension offscreen document');
+      session = (await cdp.send('Target.attachToTarget', { targetId: target.targetId, flatten: false })).sessionId;
+      let nextId = 0;
+      evaluateOffscreen = (expression) => new Promise((resolve, reject) => {
+        const id = ++nextId;
+        const timeout = setTimeout(() => {
+          cdp.off('Target.receivedMessageFromTarget', onResponse);
+          reject(new Error('Timed out evaluating the offscreen test fixture'));
+        }, 10000);
+        const onResponse = ({ sessionId, message }) => {
+          if (sessionId !== session) return;
+          const response = JSON.parse(message);
+          if (response.id !== id) return;
+          clearTimeout(timeout);
+          cdp.off('Target.receivedMessageFromTarget', onResponse);
+          if (response.error || response.result?.exceptionDetails) reject(new Error(JSON.stringify(response)));
+          else resolve(response.result.result.value);
+        };
+        cdp.on('Target.receivedMessageFromTarget', onResponse);
+        cdp.send('Target.sendMessageToTarget', { sessionId: session, message: JSON.stringify({ id, method: 'Runtime.evaluate', params: { expression, returnByValue: true } }) }).catch((error) => {
+          clearTimeout(timeout);
+          cdp.off('Target.receivedMessageFromTarget', onResponse);
+          reject(error);
+        });
+      });
+      await evaluateOffscreen(`globalThis.originalGemmaFetch = globalThis.fetch; globalThis.gemmaTestCalls = []; globalThis.fetch = async (url) => {
+        globalThis.gemmaTestCalls.push(url);
+        return new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: 'OK' }] } }], usageMetadata: { promptTokenCount: 40, candidatesTokenCount: 2, totalTokenCount: 42 } }), { status: 200 });
+      }; 'ready'`);
+      await opts.fill('#gemma-rpd', '1');
+      await opts.click('#llm-test');
+      await opts.waitForFunction(() => !document.getElementById('llm-test').disabled && /Works|Didn't work/.test(document.getElementById('llm-status').textContent));
+      assert.match(await opts.textContent('#llm-status'), /Works/);
+      const calls = await evaluateOffscreen('gemmaTestCalls');
+      assert.equal(calls.length, 1);
+      assert.match(calls[0], /gemma-4-26b-a4b-it:generateContent$/);
+      await opts.waitForFunction(() => /1 \/ 1 requests today/.test(document.getElementById('gemma-usage').textContent));
+      assert.match(await opts.textContent('#gemma-usage'), /40 input tokens/);
+      await opts.uncheck('#aiCheck');
+      await opts.waitForFunction(async () => (await chrome.storage.local.get('settings')).settings?.aiCheck === false);
+      const config = await opts.evaluate(async () => (await chrome.storage.local.get('settings')).settings.llm);
+      assert.equal(config.provider, 'gemma');
+      assert.equal(config.limits.rpd, 1);
+      await opts.reload();
+      await opts.waitForFunction(() => /1 \/ 1 requests today/.test(document.getElementById('gemma-usage').textContent));
+      await opts.click('#llm-test');
+      await opts.waitForFunction(() => /Daily request cap reached/.test(document.getElementById('llm-status').textContent));
+      assert.equal((await evaluateOffscreen('gemmaTestCalls')).length, 1, 'blocked request must not reach Google');
+      const application = await open('https://job-boards.greenhouse.io/draftco/jobs/1');
+      const tabId = await ext.evaluate(async (url) => (await chrome.tabs.query({ url })).at(-1)?.id, application.url());
+      const panel = await context.newPage();
+      await panel.goto(`chrome-extension://${extId}/popup/popup.html?tab=${tabId}`);
+      await panel.waitForFunction(() => /1 \/ 1 requests today.*Daily request cap reached/.test(document.getElementById('gemma-status').textContent));
+      await panel.close();
+      const draftPage = await context.newPage();
+      await draftPage.goto(`chrome-extension://${extId}/draft/draft.html?tab=${tabId}`);
+      await draftPage.waitForFunction(() => !document.getElementById('btn-generate').disabled);
+      await draftPage.uncheck('#make-resume');
+      await draftPage.click('#btn-generate');
+      await draftPage.waitForSelector('#draft:not([hidden]) #letter');
+      assert.match(await draftPage.textContent('#warnings'), /Daily request cap reached/);
+      assert.match(await draftPage.inputValue('#letter'), /Ada Lovelace/);
+      assert.equal((await evaluateOffscreen('gemmaTestCalls')).length, 1, 'template fallback must not call a paid model');
+      await draftPage.close();
+      await application.close();
+      await opts.selectOption('#gemma-model', 'gemma-4-31b-it');
+      await opts.click('#llm-test');
+      await opts.waitForFunction(() => /Works/.test(document.getElementById('llm-status').textContent));
+      const finalCalls = await evaluateOffscreen('gemmaTestCalls');
+      assert.equal(finalCalls.length, 2);
+      assert.match(finalCalls[1], /gemma-4-31b-it:generateContent$/);
+    } finally {
+      if (evaluateOffscreen) await evaluateOffscreen('if (globalThis.originalGemmaFetch) { globalThis.fetch = globalThis.originalGemmaFetch; delete globalThis.originalGemmaFetch; delete globalThis.gemmaTestCalls; } true').catch(() => {});
+      if (session) await cdp.send('Target.detachFromTarget', { sessionId: session }).catch(() => {});
+      if (cdp) await cdp.detach().catch(() => {});
+      await opts.close();
+      await ext.evaluate(async (s) => {
+        await chrome.storage.local.set({ settings: s.settings || {}, drafts: s.drafts || {} });
+        if (s.gemmaUsage) await chrome.storage.local.set({ gemmaUsage: s.gemmaUsage });
+        else await chrome.storage.local.remove('gemmaUsage');
+      }, saved);
     }
   });
 

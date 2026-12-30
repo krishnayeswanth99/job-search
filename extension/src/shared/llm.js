@@ -1,9 +1,12 @@
 /*
  * Job Copilot: which model runs the AI tasks.
  *
- *   settings.llm = { provider: 'nano' | 'claude' | 'openai', baseUrl, model, apiKey }
+ *   settings.llm = { provider: 'nano' | 'rules' | 'ollama' | 'gemma' | 'claude' | 'openai', baseUrl, model, apiKey }
  *
  * - nano:   Chrome's built-in Gemini Nano (Prompt API), run by offscreen/nano.js. Free, on-device.
+ * - rules:  local profile-based autofill and document templates without a language model.
+ * - ollama: Ollama's native local API with constrained output and a bounded context.
+ * - gemma:  Google's free-only hosted Gemma 4 models, with a request quota tracker.
  * - claude: the Anthropic API with your key (the same key as "Read my resume with Claude").
  * - openai: any server that speaks the OpenAI chat-completions format: Ollama or LM Studio on your
  *           own computer, or OpenRouter, Groq, Together, OpenAI… (see docs/models.md).
@@ -12,20 +15,30 @@
  */
 (function (root) {
   const JC = (root.JC = root.JC || {});
+  const GEMMA_MODELS = ['gemma-4-26b-a4b-it', 'gemma-4-31b-it'];
+  const GOOGLE_API = 'https://generativelanguage.googleapis.com';
 
   const PROVIDERS = [
     { id: 'nano', name: "Chrome's on-device AI (Gemini Nano): free, private, no setup" },
-    { id: 'openai', name: 'OpenAI-compatible server: Ollama / LM Studio on this computer, or OpenRouter, Groq, OpenAI…' },
+    { id: 'rules', name: 'No language model (fast local autofill and document templates)' },
+    { id: 'gemma', name: 'Google Gemma 4 (free hosted API with quota tracking)' },
+    { id: 'ollama', name: 'Ollama (local CPU or GPU, optional)' },
+    { id: 'openai', name: 'Hosted API or OpenAI-compatible server (Gemini, OpenAI, OpenRouter, LM Studio…)' },
     { id: 'claude', name: 'Claude (Anthropic API key)' },
   ];
 
   // Ready-made settings for common servers (the model is a suggestion; use any you have).
   const PRESETS = {
+    'ollama-qwen3': { provider: 'ollama', label: 'Qwen3 4B Instruct (2.5 GB download)', model: 'qwen3:4b-instruct' },
+    'ollama-qwen3-tiny': { provider: 'ollama', label: 'Qwen3 1.7B (1.4 GB download)', model: 'qwen3:1.7b' },
+    'ollama-qwen35': { provider: 'ollama', label: 'Qwen3.5 2B (newer, ~2.7 GB download)', model: 'qwen3.5:2b' },
+    'ollama-qwen25-tiny': { provider: 'ollama', label: 'Qwen2.5 1.5B Instruct (986 MB download)', model: 'qwen2.5:1.5b-instruct' },
+    'ollama-phi-native': { provider: 'ollama', label: 'Phi-3.5 mini (2.2 GB download)', model: 'phi3.5' },
     'ollama-phi': { label: 'Ollama: Phi-3.5 mini (8 GB laptops, ~2.3 GB)', baseUrl: 'http://localhost:11434/v1', model: 'phi3.5' },
     'ollama-small': { label: 'Ollama, small model (8 GB laptops)', baseUrl: 'http://localhost:11434/v1', model: 'qwen2.5:3b-instruct' },
     ollama: { label: 'Ollama (16 GB or more)', baseUrl: 'http://localhost:11434/v1', model: 'qwen2.5:7b-instruct' },
     lmstudio: { label: 'LM Studio (this computer)', baseUrl: 'http://localhost:1234/v1', model: 'qwen2.5-7b-instruct' },
-    gemini: { label: 'Google Gemini API (free tier, key from aistudio.google.com)', baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai', model: 'gemini-2.5-flash' },
+    gemini: { label: 'Google Gemini Flash-Lite API (hosted, key from aistudio.google.com)', baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai', model: 'gemini-3.5-flash-lite' },
     openrouter: { label: 'OpenRouter', baseUrl: 'https://openrouter.ai/api/v1', model: 'meta-llama/llama-3.1-8b-instruct' },
     groq: { label: 'Groq', baseUrl: 'https://api.groq.com/openai/v1', model: 'llama-3.1-8b-instant' },
     openai: { label: 'OpenAI', baseUrl: 'https://api.openai.com/v1', model: 'gpt-4o-mini' },
@@ -34,10 +47,56 @@
   const SYSTEM =
     'You help a job applicant fill in applications. Use only the facts you are given about the applicant; never invent experience, employers, dates, numbers or credentials. Follow the requested JSON format exactly.';
 
+  /** Existing Google-hosted Gemma settings must also go through the quota-tracked provider. */
+  function normalizeConfig(cfg) {
+    if (!cfg || cfg.provider !== 'openai') return cfg;
+    try {
+      const url = new URL(cfg.baseUrl);
+      const model = String(cfg.model || '').replace(/^models\//, '');
+      if (url.origin === GOOGLE_API && /^gemma-/i.test(model)) {
+        return { provider: 'gemma', apiKey: cfg.apiKey, model, limits: cfg.limits };
+      }
+    } catch (_) {}
+    return cfg;
+  }
+
   /** -> { url, init } for one request. `attempt` 0 asks for strict JSON-schema output, 1 plain JSON, 2 free text. */
   function buildRequest(cfg, prompt, schema, attempt) {
+    cfg = normalizeConfig(cfg);
     attempt = attempt || 0;
     const p = String(prompt || '');
+    if (cfg.provider === 'gemma') {
+      const why = problem(cfg);
+      if (why) throw new Error(why);
+      const generationConfig = { temperature: 0.2, maxOutputTokens: 2000, thinkingConfig: { thinkingLevel: 'minimal' } };
+      if (schema && attempt < 2) generationConfig.responseMimeType = 'application/json';
+      if (schema && attempt === 0) generationConfig.responseJsonSchema = schema;
+      const body = {
+        systemInstruction: { parts: [{ text: SYSTEM }] },
+        contents: [{ role: 'user', parts: [{ text: attempt && schema ? p + '\n\nReply with only the JSON object.' : p }] }],
+        generationConfig,
+      };
+      return {
+        url: `${GOOGLE_API}/v1beta/models/${cfg.model}:generateContent`,
+        init: {
+          method: 'POST', redirect: 'error',
+          headers: { 'content-type': 'application/json', 'x-goog-api-key': cfg.apiKey },
+          body: JSON.stringify(body),
+        },
+      };
+    }
+    if (cfg.provider === 'ollama') {
+      const body = {
+        model: cfg.model,
+        messages: [{ role: 'system', content: SYSTEM }, { role: 'user', content: p }],
+        stream: false,
+        think: false,
+        options: { temperature: 0.2, num_ctx: 8192, num_predict: 2000 },
+      };
+      if (schema && attempt === 0) body.format = schema;
+      else if (schema && attempt === 1) body.format = 'json';
+      return { url: 'http://localhost:11434/api/chat', init: { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) } };
+    }
     if (cfg.provider === 'claude') {
       const body = { model: cfg.model || 'claude-haiku-5-5', max_tokens: 4000, system: SYSTEM, messages: [{ role: 'user', content: attempt && schema ? p + '\n\nReply with only the JSON object.' : p }] };
       body.output_config = attempt === 0 && schema ? { effort: 'low', format: { type: 'json_schema', schema } } : { effort: 'low' };
@@ -64,8 +123,21 @@
 
   /** The reply text from a provider's JSON response. */
   function readResponse(cfg, json) {
+    cfg = normalizeConfig(cfg);
     if (!json || typeof json !== 'object') throw new Error('empty reply');
     if (json.error) throw new Error(typeof json.error === 'string' ? json.error : json.error.message || JSON.stringify(json.error).slice(0, 200));
+    if (cfg.provider === 'gemma') {
+      const candidate = json.candidates && json.candidates[0];
+      if (candidate && candidate.finishReason === 'MAX_TOKENS') throw new Error('Gemma reached its output limit; try generating one document at a time.');
+      const parts = candidate && candidate.content && candidate.content.parts;
+      const answer = (parts || []).filter((part) => !part.thought && typeof part.text === 'string').map((part) => part.text).join('');
+      if (!answer.trim()) throw new Error('Gemma returned no answer.');
+      return answer;
+    }
+    if (cfg.provider === 'ollama') {
+      if (json.done_reason === 'length') throw new Error('the local model reached its output limit; try generating one document at a time');
+      return (json.message && json.message.content) || '';
+    }
     if (cfg.provider === 'claude') {
       if (json.stop_reason === 'refusal') throw new Error('the model declined');
       return (json.content || []).filter((b) => b.type === 'text').map((b) => b.text).join('');
@@ -76,7 +148,13 @@
 
   /** What's missing before a provider can run, or ''. */
   function problem(cfg) {
-    if (!cfg || cfg.provider === 'nano') return '';
+    cfg = normalizeConfig(cfg);
+    if (!cfg || cfg.provider === 'nano' || cfg.provider === 'rules') return '';
+    if (cfg.provider === 'gemma') {
+      if (!GEMMA_MODELS.includes(cfg.model)) return 'Select one of the approved free Gemma 4 models (26B or 31B).';
+      return cfg.apiKey ? '' : 'Add an API key from your Google AI Studio free-tier project.';
+    }
+    if (cfg.provider === 'ollama') return !cfg.model ? 'Choose or enter an installed Ollama model in options.' : /(?:[-:]cloud)(?:$|[:/])/i.test(cfg.model) ? 'Choose a downloaded local model for Ollama.' : '';
     if (cfg.provider === 'claude') return cfg.apiKey ? '' : 'Add your Anthropic API key in options (Claude API).';
     if (cfg.provider === 'openai') return !cfg.baseUrl ? 'Set the server address in options (AI model).' : !cfg.model ? 'Set the model name in options (AI model).' : '';
     return `unknown provider "${cfg.provider}"`;
@@ -86,17 +164,21 @@
    * async (prompt, schema) => text for an HTTP provider. Servers that don't support JSON-schema
    * output get plain-JSON mode, then free text (the parsers find the JSON in the reply).
    */
-  function completer(cfg, fetchImpl) {
+  function completer(cfg, fetchImpl, usageTracker) {
+    cfg = normalizeConfig(cfg);
     const f = fetchImpl || fetch;
     return async function complete(prompt, schema) {
       const why = problem(cfg);
       if (why) throw new Error(why);
+      const gemma = cfg.provider === 'gemma';
+      if (gemma && !usageTracker) throw new Error('Gemma usage tracking is required before making a request.');
       let last = null;
       for (let attempt = 0; attempt < 3; attempt++) {
         const { url, init } = buildRequest(cfg, prompt, schema, attempt);
+        const reservation = gemma ? await usageTracker.reserve(cfg.model, init.body, cfg.limits) : null;
         let res;
         try {
-          res = await f(url, Object.assign({ signal: AbortSignal.timeout ? AbortSignal.timeout(120000) : undefined }, init));
+          res = await f(url, Object.assign({ signal: AbortSignal.timeout ? AbortSignal.timeout(cfg.provider === 'ollama' ? 240000 : 120000) : undefined }, init));
         } catch (e) {
           throw new Error(`could not reach ${new URL(url).host}: ${e.message || e}${/localhost|127\.0\.0\.1/.test(url) ? ' (is the server running, and does it allow this extension? see docs/models.md)' : ''}`);
         }
@@ -104,17 +186,19 @@
         try {
           json = await res.json();
         } catch (_) {}
+        if (reservation) await usageTracker.record(reservation, json, res.status, res.headers && res.headers.get('retry-after'));
         if (res.ok) return readResponse(cfg, json);
         last = new Error(`${res.status} from ${new URL(url).host}: ${(json && json.error && (json.error.message || json.error)) || res.statusText}`.slice(0, 300));
         if (res.status === 403 && /:11434/.test(url))
           last = new Error('Ollama refused the extension (403). Allow it: run  launchctl setenv OLLAMA_ORIGINS "chrome-extension://*"  then quit and reopen Ollama (see docs/models.md)');
         if (res.status === 401 || res.status === 403 || res.status === 404 || res.status === 429) break; // not a format problem
+        if (gemma && res.status !== 400 && res.status !== 422) break;
         if (!schema) break;
       }
       throw last;
     };
   }
 
-  JC.llm = { PROVIDERS, PRESETS, buildRequest, readResponse, completer, problem };
+  JC.llm = { PROVIDERS, PRESETS, GEMMA_MODELS, GOOGLE_API, normalizeConfig, buildRequest, readResponse, completer, problem };
   if (typeof module !== 'undefined' && module.exports) module.exports = JC.llm;
 })(typeof globalThis !== 'undefined' ? globalThis : self);

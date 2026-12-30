@@ -87,10 +87,10 @@
    * Tailor an application to a job: a summary, bullets per job, skills and a cover letter, written
    * only from the applicant's own data. Returns a draft (see JC.draft.fromModel).
    */
-  async function tailor({ profile, resumeText, job, testReply, small }, complete) {
-    const { prompt, schema } = JC.draft.buildTailorPrompt({ profile, resumeText, job, small });
+  async function tailor({ profile, resumeText, job, testReply, small, documents }, complete) {
+    const { prompt, schema } = JC.draft.buildTailorPrompt({ profile, resumeText, job, small, documents });
     const reply = await (testReply && !String(testReply).startsWith('BY_LABEL:') && !String(testReply).startsWith('VERDICTS:') ? testComplete(testReply) : complete)(prompt, schema);
-    return { ok: true, draft: JC.draft.fromModel(reply, profile, job, resumeText) };
+    return { ok: true, draft: JC.draft.fromModel(reply, profile, job, resumeText, documents) };
   }
 
   /** "Test the model" in options. */

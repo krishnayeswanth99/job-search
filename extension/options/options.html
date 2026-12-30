@@ -110,18 +110,34 @@
       <section id="ai-model" class="card">
         <h2>AI model</h2>
         <p class="muted">
-          Used for drafting answers, checking what was filled, and tailoring resumes and cover letters. Chrome's on-device
-          Gemini Nano is free and private but small; a bigger model writes better drafts. See <code>docs/models.md</code> for
-          setting up Ollama, LM Studio, OpenRouter or another server.
+          Choose local autofill with document templates for low-resource computers. Use an AI model for more flexible answers and tailored writing. Hosted models run on the provider's servers. See <code>docs/models.md</code> for setup.
         </p>
         <label class="block">Model<select id="llm-provider"></select></label>
         <div id="llm-openai" hidden>
           <label class="block">Preset<select id="llm-preset"><option value="">Choose one, or fill in below</option></select></label>
           <div class="grid">
-            <label>Server address (OpenAI-compatible, ends in /v1)<input id="llm-baseUrl" placeholder="http://localhost:11434/v1" /></label>
-            <label>Model name<input id="llm-model" placeholder="qwen2.5:7b-instruct" /></label>
-            <label>API key (leave empty for Ollama / LM Studio)<input id="llm-apiKey" type="password" autocomplete="off" /></label>
+            <label id="llm-address-label">Server address (OpenAI-compatible, ends in /v1)<input id="llm-baseUrl" placeholder="http://localhost:11434/v1" /></label>
+            <label>Model name<input id="llm-model" placeholder="qwen3:4b-instruct" /></label>
+            <label id="llm-key-label">API key (leave empty for local servers)<input id="llm-apiKey" type="password" autocomplete="off" /></label>
           </div>
+          <p id="llm-ollama-note" class="muted" hidden>Install Ollama and pull the selected model, then start its local server. See docs/models.md for setup.</p>
+        </div>
+        <div id="llm-gemma" hidden>
+          <div class="grid">
+            <label>Gemma model<select id="gemma-model"><option value="gemma-4-26b-a4b-it">Gemma 4 26B A4B</option><option value="gemma-4-31b-it">Gemma 4 31B</option></select></label>
+            <label>Google AI Studio API key<input id="gemma-apiKey" type="password" autocomplete="off" spellcheck="false" /></label>
+          </div>
+          <p class="muted">Use a key from a Google AI Studio project with billing disabled. Only the two free Gemma 4 models are available in this mode. <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">API keys</a> · <a href="https://aistudio.google.com/rate-limit" target="_blank" rel="noopener">Project quotas</a> · <a href="https://aistudio.google.com/docs/pricing#gemma-4" target="_blank" rel="noopener">Pricing</a></p>
+          <h3>Local limits per model</h3>
+          <div class="grid">
+            <label>Requests per day<input id="gemma-rpd" type="number" min="0" max="14400" step="1" value="14400" /></label>
+            <label>Requests per minute<input id="gemma-rpm" type="number" min="0" max="30" step="1" value="30" /></label>
+            <label>Input tokens per minute<input id="gemma-tpm" type="number" min="0" max="16000" step="1" value="16000" /></label>
+          </div>
+          <p class="muted small">Lower these caps to match your project. A value of zero pauses Gemma requests.</p>
+          <h3>Gemma usage in this browser</h3>
+          <div id="gemma-usage" aria-live="polite"></div>
+          <p class="muted small">Requests, retries and tests count toward the local quota. Input usage is estimated until Google returns token counts. Daily usage resets at midnight Pacific. Google also counts requests from other clients sharing your project.</p>
         </div>
         <p id="llm-claude-note" class="muted" hidden>Uses the API key and model from the Claude API section below.</p>
         <div class="buttons"><button id="llm-test">Test the model</button><span id="llm-status" class="muted"></span></div>
@@ -160,8 +176,8 @@
         <div id="learned-list" class="muted small"></div>
         <label class="check"><input type="checkbox" id="openSidePanel" /> Open Job Copilot in Chrome's side panel when I click its icon (stays open next to the page and shows each question with its answer as forms are filled)</label>
         <label class="check"><input type="checkbox" id="autoNext" /> Multi-page applications: after a page is filled and nothing required is left for me, click Next / Save and Continue (never Submit: the last page is left for me to review and submit)</label>
-        <label class="check"><input type="checkbox" id="aiAnswer" /> After autofill, let Chrome's on-device AI draft answers to the questions left open, from my profile and resume only (never diversity, signature, salary, criminal-history or ID questions). It answers "ask me" when it doesn't know; pages with AI answers wait for me before Continue</label>
-        <label class="check"><input type="checkbox" id="aiCheck" /> After autofill, let Chrome's on-device AI (Gemini Nano, nothing leaves this computer) check that each field got the right profile field, and fix or outline the ones that didn't</label>
+        <label class="check"><input type="checkbox" id="aiAnswer" /> After autofill, let my selected AI model draft answers to open questions from my profile and resume (never diversity, signature, salary, criminal-history or ID questions). Pages with AI answers wait for me before Continue.</label>
+        <label class="check"><input type="checkbox" id="aiCheck" /> After autofill, let my selected AI model check that each field got the right profile field, and fix or outline the ones that didn't.</label>
         <label class="check"><input type="checkbox" id="profileWins" /> My profile is the source of truth: upload the resume first, let the site read it, then correct fields the site got wrong (and keep them corrected while I review)</label>
         <label class="check"><input type="checkbox" id="autoContinue" /> When I click Apply on a job board (Jobright…), continue past its pop-up ("Apply Without Customizing") and open the employer's application</label>
         <label class="check"><input type="checkbox" id="autoFillOpened" /> Autofill the employer's application form when it opens from a job board (never submits)</label>
@@ -182,6 +198,7 @@
     <script src="../src/shared/docx-text.js"></script>
     <script src="../src/shared/claude-resume.js"></script>
     <script src="../src/shared/llm.js"></script>
+    <script src="../src/shared/gemma-usage.js"></script>
     <script src="options.js"></script>
     <script type="module" src="resume-import.js"></script>
   </body>

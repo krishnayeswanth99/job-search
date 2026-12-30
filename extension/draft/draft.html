@@ -9,21 +9,24 @@
     <header>
       <img src="../icons/icon32.png" alt="" width="22" height="22" />
       <div>
-        <h1 id="title">Tailored resume &amp; cover letter</h1>
+        <h1 id="title">Application documents</h1>
         <div id="subtitle" class="muted"></div>
       </div>
     </header>
 
     <section class="card" id="intro">
       <p>
-        Job Copilot writes a draft from your profile, your work history (including the <em>More detail &amp; projects</em>
-        notes in options) and this job's description. The model may only choose and reword: employers, titles and dates
-        come from your profile, and bullets with numbers that aren't in your data are left out. Read it, edit anything, then
-        <strong>Approve</strong>: the application is then filled from this draft and its PDFs are attached, so the form and
-        your resume say the same thing.
+        Choose the documents you want to generate from your profile, work history and the job description.
+        Review and edit each draft before approving it for autofill. You can fill applications with your existing resume directly.
       </p>
+      <div class="row document-options">
+        <label><input type="checkbox" id="make-resume" checked /> Tailor resume</label>
+        <label><input type="checkbox" id="make-letter" /> Write cover letter</label>
+      </div>
+      <p class="muted small" id="letter-required" hidden>This application has a required cover-letter field.</p>
       <div class="row">
-        <button id="btn-generate" class="primary">Write the draft</button>
+        <button id="btn-generate" class="primary" disabled>Write selected documents</button>
+        <button id="btn-clear" hidden>Use existing documents</button>
         <span id="model" class="muted"></span>
       </div>
       <div id="status" class="status"></div>
@@ -35,23 +38,23 @@
         <ul id="warnings"></ul>
       </section>
 
-      <section class="card">
+      <section class="card" id="summary-card">
         <h2>Summary</h2>
         <textarea id="summary" rows="3"></textarea>
       </section>
 
-      <section class="card">
+      <section class="card" id="experience-card">
         <h2>Experience</h2>
         <p class="muted small">One bullet per line. Titles, companies and dates are from your profile (edit them in options).</p>
         <div id="experience"></div>
       </section>
 
-      <section class="card">
+      <section class="card" id="skills-card">
         <h2>Skills</h2>
         <input id="skills" />
       </section>
 
-      <section class="card">
+      <section class="card" id="letter-card">
         <h2>Cover letter</h2>
         <textarea id="letter" rows="14"></textarea>
       </section>

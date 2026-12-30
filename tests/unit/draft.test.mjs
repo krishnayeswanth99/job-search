@@ -42,10 +42,53 @@ test('draft keeps only supported facts; approved drafts fill the profile', () =>
 });
 
 test('PDF writer makes a valid PDF with the text in it', () => {
-  const d = JC.draft.fromModel(JSON.stringify({ summary: 'S', experience: [], skills: [], coverLetter: '', notes: [] }), profile, null, '');
+  const d = JC.draft.fromModel(JSON.stringify({ summary: 'S', experience: [], skills: [], notes: [] }), profile, null, '', { resume: true });
   const bytes = JC.pdf.resume(JC.draft.resumeDoc(profile, d));
   const s = String.fromCharCode(...bytes.slice(0, 2000));
   assert.ok(s.startsWith('%PDF-1.4'));
   assert.match(s, /\(Ada Lovelace\) Tj/);
   assert.match(String.fromCharCode(...bytes.slice(-200)), /%%EOF/);
+});
+
+test('document selection changes the prompt, schema, parsed draft and approved profile independently', () => {
+  const resume = { resume: true, coverLetter: false };
+  const letter = { resume: false, coverLetter: true };
+  const r = JC.draft.buildTailorPrompt({ profile, documents: resume });
+  assert.ok(r.schema.properties.summary);
+  assert.equal(r.schema.properties.coverLetter, undefined);
+  const l = JC.draft.buildTailorPrompt({ profile, documents: letter });
+  assert.equal(l.schema.properties.experience, undefined);
+  assert.ok(l.schema.properties.coverLetter);
+  const rd = JC.draft.fromModel({ summary: 'New summary', experience: [], skills: ['Python'], coverLetter: 'Ignore me' }, profile, null, '', resume);
+  assert.equal(rd.coverLetter, '');
+  const ld = JC.draft.fromModel({ coverLetter: 'Dear team, hello.', summary: 'Ignore me', skills: ['SQL'], experience: [{ job: 0, bullets: ['Ignore me'] }] }, profile, null, '', letter);
+  const applied = JC.draft.applyToProfile(profile, { ...ld, status: 'approved' });
+  assert.equal(applied.coverLetterText, 'Dear team, hello.');
+  assert.equal(applied.summary, profile.summary);
+  assert.equal(applied.work.skills, profile.work.skills);
+  assert.equal(applied.experience[0].description, profile.experience[0].description);
+  assert.throws(() => JC.draft.buildTailorPrompt({ profile, documents: {} }), /Select/);
+  assert.throws(() => JC.draft.fromModel({ coverLetter: '' }, profile, null, '', letter), /cover letter/);
+});
+
+test('local document templates use only profile experience and prioritize relevant skills', () => {
+  const d = JC.draft.fromProfile(profile, { title: 'ML Engineer', company: 'New Company', description: 'PyTorch machine learning' }, '', { resume: true, coverLetter: true });
+  assert.equal(d.skills[0], 'PyTorch');
+  assert.equal(d.experience[0].bullets[0], 'Built forecasting models that cut stockouts 18%.');
+  assert.match(d.coverLetter, /ML Engineer/);
+  assert.match(d.coverLetter, /New Company/);
+  assert.match(d.coverLetter, /Ada Lovelace/);
+  assert.match(d.coverLetter, /18%/);
+  assert.equal(d.status, 'draft');
+  const letter = JC.draft.fromProfile(profile, null, '', { coverLetter: true });
+  assert.equal(letter.documents.resume, false);
+  assert.ok(letter.coverLetter);
+});
+
+test('unsupported numeric claims in generated summaries and letters are excluded', () => {
+  const d = JC.draft.fromModel({ summary: 'Managed 999 warehouses', experience: [], skills: [] }, profile, null, '', { resume: true });
+  assert.equal(d.summary, profile.summary);
+  assert.ok(d.warnings.some((w) => /summary/.test(w)));
+  assert.throws(() => JC.draft.fromModel({ coverLetter: 'Managed 999 warehouses' }, profile, null, '', { coverLetter: true }), /numbers missing/);
+  assert.equal(JC.draft.documentsForDraft({ coverLetter: '' }).coverLetter, false);
 });

@@ -6,6 +6,9 @@ const tabId = Number(params.get('tab')) || null;
 const general = params.has('general') || !tabId;
 let draft = null;
 let saveTimer = null;
+let draftKey = '';
+let generating = false;
+let application = false;
 
 function el(tag, attrs, ...kids) {
   const n = document.createElement(tag);
@@ -27,13 +30,20 @@ const send = (msg) => chrome.runtime.sendMessage(msg);
 function modelName(cfg) {
   if (!cfg || cfg.provider === 'nano') return "Chrome's on-device AI (Gemini Nano). A bigger model writes better drafts: see AI model in options.";
   if (cfg.provider === 'claude') return `Claude (${cfg.model || 'claude-haiku-5-5'})`;
+  if (cfg.provider === 'rules') return 'Local profile and document templates';
+  if (cfg.provider === 'gemma') return `${cfg.model} (free hosted Gemma, quota tracked)`;
+  if (cfg.provider === 'ollama') return `${cfg.model || 'Ollama'} (local)`;
   return `${cfg.model || 'model'} at ${cfg.baseUrl || '?'}`;
 }
 
 function render() {
   $('draft').hidden = !draft;
+  $('btn-clear').hidden = !draft || general;
   if (!draft) return;
-  $('btn-generate').textContent = 'Write it again';
+  const documents = JC.draft.documentsForDraft(draft);
+  for (const id of ['summary-card', 'experience-card', 'skills-card', 'btn-resume']) $(id).hidden = !documents.resume;
+  for (const id of ['letter-card', 'btn-letter']) $(id).hidden = !documents.coverLetter;
+  $('btn-main').hidden = !general || !documents.resume;
   $('summary').value = draft.summary || '';
   $('skills').value = (draft.skills || []).join(', ');
   $('letter').value = draft.coverLetter || '';
@@ -51,9 +61,18 @@ function render() {
       return el('div', { class: 'job' }, el('div', { class: 'job-head' }, `${e.title || '?'} — ${e.company || '?'}`, el('span', { class: 'muted' }, when ? `  ${when}` : '')), ta);
     })
   );
-  $('approved').textContent = draft.status === 'approved' ? `Approved ${new Date(draft.approvedAt).toLocaleString()}: autofill uses this draft and attaches its PDFs.` : '';
-  $('btn-approve').textContent = draft.status === 'approved' ? 'Approved ✓ (approve again after edits)' : 'Approve & use for this application';
+  $('approved').textContent = draft.status === 'approved' ? `Approved ${new Date(draft.approvedAt).toLocaleString()}: autofill uses the selected documents.` : '';
+  $('btn-approve').textContent = draft.status === 'approved' ? 'Approved ✓ (approve again after edits)' : application ? 'Approve & autofill application' : 'Approve & use documents';
 }
+
+function selection() {
+  return { resume: $('make-resume').checked, coverLetter: $('make-letter').checked };
+}
+function updateSelection() {
+  const documents = selection();
+  $('btn-generate').disabled = generating || (!documents.resume && !documents.coverLetter);
+}
+for (const id of ['make-resume', 'make-letter']) $(id).addEventListener('change', updateSelection);
 
 function changed() {
   if (draft.status === 'approved') {
@@ -77,23 +96,53 @@ $('letter').addEventListener('input', () => {
 });
 
 $('btn-generate').addEventListener('click', async () => {
-  $('btn-generate').disabled = true;
-  status('Writing the draft… (on-device or local models can take a minute)');
-  const r = await send({ type: 'jc:draft-create', tabId, general });
-  $('btn-generate').disabled = false;
-  if (!r || !r.ok) return status((r && r.error) || 'Something went wrong.', true);
-  draft = r.draft;
-  status(`Draft written in ${Math.round((draft.ms || 0) / 1000)} s. Read it and edit anything, then Approve.`);
+  const documents = selection();
+  generating = true;
+  clearTimeout(saveTimer);
+  $('make-resume').disabled = $('make-letter').disabled = true;
+  $('draft').hidden = true;
+  $('btn-clear').disabled = true;
+  updateSelection();
+  status('Writing the selected documents… local models can take a few minutes.');
+  try {
+    const r = await send({ type: 'jc:draft-create', tabId, general, documents });
+    if (!r || !r.ok) return status((r && r.error) || 'Something went wrong.', true);
+    draft = r.draft;
+    status(`${draft.model === 'rules' ? 'Local template prepared' : 'Draft written'} in ${Math.round((draft.ms || 0) / 1000)} s. Review and approve it.`);
+  } catch (e) {
+    status(e.message || String(e), true);
+  } finally {
+    generating = false;
+    $('make-resume').disabled = $('make-letter').disabled = false;
+    $('btn-clear').disabled = false;
+    updateSelection();
+    render();
+  }
+});
+
+$('btn-clear').addEventListener('click', async () => {
+  clearTimeout(saveTimer);
+  const r = await send({ type: 'jc:draft-delete', key: draftKey });
+  if (!r || !r.ok) return status((r && r.error) || 'Could not clear the draft.', true);
+  draft = null;
   render();
+  status('Draft cleared. Autofill will use your existing documents on empty upload fields.');
 });
 
 $('btn-approve').addEventListener('click', async () => {
   clearTimeout(saveTimer);
-  const r = await send({ type: 'jc:draft-approve', draft });
-  if (!r || !r.ok) return status((r && r.error) || 'Could not approve.', true);
-  draft = r.draft;
-  render();
-  status(general ? 'Approved. Download the PDFs, or use it as your main resume.' : 'Approved. Go back to the application and click Autofill (or let it fill as you go): it uses this draft and attaches its PDFs.');
+  $('btn-approve').disabled = true;
+  try {
+    const r = await send({ type: 'jc:draft-approve', draft, tabId, fill: application });
+    if (!r || !r.ok) return status((r && r.error) || 'Could not approve.', true);
+    draft = r.draft;
+    render();
+    status(r.fill && r.fill.ok ? 'Approved and autofilled. Review the application before submitting.' : general ? 'Approved. Download the selected documents.' : 'Approved. Open the application and click Autofill to use the selected documents.');
+  } catch (e) {
+    status(e.message || String(e), true);
+  } finally {
+    $('btn-approve').disabled = false;
+  }
 });
 
 async function download(kind) {
@@ -115,6 +164,8 @@ $('btn-main').addEventListener('click', async () => {
 
 (async function init() {
   const r = await send({ type: 'jc:draft-for-tab', tabId, general });
+  draftKey = r && r.key;
+  application = !!(r && r.application && !general);
   $('model').textContent = 'Model: ' + modelName(r && r.model);
   $('btn-main').hidden = !general;
   if (general) {
@@ -124,5 +175,10 @@ $('btn-main').addEventListener('click', async () => {
     $('subtitle').textContent = [r.job.title, r.job.company].filter(Boolean).join(' at ') || 'This job';
   }
   draft = r && r.draft;
+  const documents = draft ? JC.draft.documentsForDraft(draft) : { resume: true, coverLetter: !!(r && r.coverLetterRequired) };
+  $('make-resume').checked = documents.resume;
+  $('make-letter').checked = documents.coverLetter;
+  $('letter-required').hidden = !(r && r.coverLetterRequired);
+  updateSelection();
   render();
 })();

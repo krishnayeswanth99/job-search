@@ -582,13 +582,13 @@ try {
   });
 
   await check('AI retry: questions appear on a dynamic form and only remaining answers go to the chosen model', async () => {
-    const saved = await ext.evaluate(() => chrome.storage.local.get(['profile', 'settings', 'gemmaUsage', '__testNanoReply']));
-    let page, panel, client, session, evaluateOffscreen;
+    const saved = await ext.evaluate(() => chrome.storage.local.get(['profile', 'settings', 'gemmaUsage', 'zaiUsage', '__testNanoReply']));
+    let page, panel, opts, client, session, evaluateOffscreen;
     try {
       await ext.evaluate(async (s) => {
         const llm = { provider: 'gemma', model: 'gemma-4-26b-a4b-it', apiKey: 'test-key-only', limits: { rpd: 0 } };
         await chrome.storage.local.set({ profile: { ...s.profile, answers: [], experience: [{ title: 'Engineer', company: 'Acme', current: true, description: 'Built a Python forecasting project.' }] }, settings: { ...s.settings, llm, aiCheck: false, aiAnswer: true, autoNext: false } });
-        await chrome.storage.local.remove(['gemmaUsage', '__testNanoReply']);
+        await chrome.storage.local.remove(['gemmaUsage', 'zaiUsage', '__testNanoReply']);
       }, saved);
       // Start the offscreen document while the cap is closed, then simulate Google and Nano locally.
       const ping = await ext.evaluate(() => chrome.runtime.sendMessage({ type: 'jc:llm-test' }));
@@ -652,15 +652,89 @@ try {
       assert.equal(result.gemmaUsage['gemma-4-26b-a4b-it'].requests, 1);
       assert.equal(result.gemmaUsage['gemma-4-31b-it'].requests, 1);
       assert.equal(await page.evaluate(() => window.__submitted), false);
+
+      // Configure Z.ai independently and exercise its tracked offscreen request path.
+      await panel.close(); panel = null;
+      await page.close(); page = null;
+      await evaluateOffscreen(`globalThis.zaiCalls = []; globalThis.zaiActive = 0; globalThis.zaiPeak = 0;
+        Object.defineProperty(globalThis, 'LanguageModel', { configurable: true, value: { availability: async () => 'unavailable' } });
+        globalThis.fetch = async (url, init) => {
+          if (url.includes('generativelanguage.googleapis.com')) return new Response(JSON.stringify({ error: { message: 'Temporarily overloaded' } }), { status: 503 });
+          if (url !== 'https://api.z.ai/api/paas/v4/chat/completions') throw new Error('Unexpected endpoint: ' + url);
+          const body = JSON.parse(init.body); const prompt = body.messages[1].content;
+          const questions = prompt.includes('Questions:') ? JSON.parse(prompt.split('Questions:' + String.fromCharCode(10)).at(-1).split('Return only a JSON object matching this schema:')[0].trim()) : [];
+          zaiCalls.push({ model: body.model, questions: questions.map(q => q.question), authorized: init.headers.authorization === 'Bearer synthetic-zai-key', format: body.response_format || null });
+          zaiActive++; zaiPeak = Math.max(zaiPeak, zaiActive); await new Promise(resolve => setTimeout(resolve, 50)); zaiActive--;
+          if (globalThis.zaiRateLimit) return new Response(JSON.stringify({ error: { message: 'Rate limit reached' } }), { status: 429, headers: { 'Retry-After': '30' } });
+          const content = questions.length ? JSON.stringify({ answers: Object.fromEntries(questions.map(q => [q.id, q.question.includes('Python') ? 'I built a Python forecasting project.' : body.model === 'glm-4.5-flash' ? 'Yes, I can commute.' : 'ASK_ME'])) }) : 'OK';
+          return new Response(JSON.stringify({ choices: [{ message: { content }, finish_reason: 'stop' }], usage: { prompt_tokens: 12, completion_tokens: 2, total_tokens: 14 } }), { status: 200 });
+        }; 'ready'`);
+      opts = await context.newPage();
+      await opts.goto(`chrome-extension://${extId}/options/options.html`);
+      await opts.waitForFunction(() => document.getElementById('llm-provider').value === 'gemma');
+      await opts.click('#llm-zai summary');
+      await opts.fill('#zai-apiKey', 'synthetic-zai-key');
+      await opts.check('#zai-auto-fallback');
+      await opts.click('#zai-test');
+      await opts.waitForFunction(() => /Works/.test(document.getElementById('zai-test-status').textContent));
+      await opts.waitForFunction(() => /1 requests today/.test(document.getElementById('zai-usage').textContent));
+      const pings = await ext.evaluate(() => Promise.all(['glm-4.7-flash', 'glm-4.5-flash'].map(model => chrome.runtime.sendMessage({ type: 'jc:llm-test', choice: 'zai:' + model }))));
+      assert.ok(pings.every(ping => ping.ok), JSON.stringify(pings));
+      assert.equal(await evaluateOffscreen('zaiPeak'), 1);
+      await opts.close(); opts = null;
+      page = await open('https://www.ziprecruiter.com/jobs/v2/test-ai-retry');
+      const zaiTabId = await ext.evaluate(async url => (await chrome.tabs.query({ url }))[0].id, page.url());
+      panel = await context.newPage();
+      await panel.goto(`chrome-extension://${extId}/popup/popup.html?panel=1&tab=${zaiTabId}`);
+      await panel.waitForFunction(() => document.getElementById('page-type').textContent !== '…');
+      await page.click('#oneclick');
+      await panel.waitForFunction(() => /Retried technical failures with glm-4.7-flash/.test(document.getElementById('ask-status').textContent), null, { timeout: 30000 });
+      assert.equal(await page.inputValue('#s6'), 'I built a Python forecasting project.');
+      assert.equal(await page.inputValue('#s5'), '');
+      await panel.selectOption('#ask-model', 'zai:glm-4.5-flash');
+      await panel.click('#btn-ask-local');
+      await page.waitForFunction(() => document.getElementById('s5').value === 'Yes, I can commute.', null, { timeout: 20000 });
+      const zaiCalls = await evaluateOffscreen('zaiCalls');
+      assert.equal(zaiCalls.length, 5);
+      assert.ok(zaiCalls.every(call => call.authorized && call.format === null));
+      assert.deepEqual(zaiCalls.slice(3).map(call => call.model), ['glm-4.7-flash', 'glm-4.5-flash']);
+      assert.equal(zaiCalls[4].questions.length, 1);
+      assert.match(zaiCalls[4].questions[0], /San Mateo/);
+      const zaiResult = await ext.evaluate(() => chrome.storage.local.get(['settings', 'zaiUsage']));
+      assert.equal(zaiResult.settings.llm.model, 'gemma-4-26b-a4b-it');
+      assert.equal(zaiResult.settings.zaiRetry.autoFallback, true);
+      assert.equal(zaiResult.zaiUsage.models['glm-4.7-flash'].requests, 3);
+      assert.equal(zaiResult.zaiUsage.models['glm-4.5-flash'].requests, 2);
+      assert.equal(zaiResult.zaiUsage.models['glm-4.7-flash'].inputTokens, 36);
+      assert.equal(await page.evaluate(() => window.__submitted), false);
+
+      // Selecting the native provider uses the same tracked endpoint and handles throttling.
+      opts = await context.newPage();
+      await opts.goto(`chrome-extension://${extId}/options/options.html`);
+      await opts.waitForFunction(() => document.getElementById('llm-provider').value === 'gemma');
+      await opts.selectOption('#llm-provider', 'zai');
+      await opts.click('#llm-test');
+      await opts.waitForFunction(() => /Works/.test(document.getElementById('llm-status').textContent));
+      await evaluateOffscreen('globalThis.zaiRateLimit = true');
+      const limited = await ext.evaluate(() => chrome.runtime.sendMessage({ type: 'jc:llm-test' }));
+      assert.equal(limited.ok, false);
+      assert.match(limited.error, /429/);
+      const blocked = await ext.evaluate(() => chrome.runtime.sendMessage({ type: 'jc:llm-test' }));
+      assert.equal(blocked.ok, false);
+      assert.match(blocked.error, /paused/);
+      assert.equal((await evaluateOffscreen('zaiCalls')).length, 7);
+      await opts.waitForFunction(() => /paused after overload or rate limiting/.test(document.getElementById('zai-usage').textContent));
+
     } finally {
-      if (evaluateOffscreen) await evaluateOffscreen('globalThis.fetch = retryOriginalFetch; if (retryOriginalNano) Object.defineProperty(globalThis, "LanguageModel", retryOriginalNano); else delete globalThis.LanguageModel; delete globalThis.retryCalls; if (session) { session.destroy(); session = null; } true').catch(() => {});
+      if (evaluateOffscreen) await evaluateOffscreen('globalThis.fetch = retryOriginalFetch; if (retryOriginalNano) Object.defineProperty(globalThis, "LanguageModel", retryOriginalNano); else delete globalThis.LanguageModel; delete globalThis.retryCalls; delete globalThis.zaiRateLimit; delete globalThis.zaiCalls; if (session) { session.destroy(); session = null; } true').catch(() => {});
       if (session) await client.send('Target.detachFromTarget', { sessionId: session }).catch(() => {});
       if (client) await client.detach().catch(() => {});
+      if (opts) await opts.close();
       if (panel) await panel.close();
       if (page) await page.close();
       await ext.evaluate(async (s) => {
         await chrome.storage.local.set({ profile: s.profile, settings: s.settings || {} });
-        for (const key of ['gemmaUsage', '__testNanoReply']) if (s[key] === undefined) await chrome.storage.local.remove(key); else await chrome.storage.local.set({ [key]: s[key] });
+        for (const key of ['gemmaUsage', 'zaiUsage', '__testNanoReply']) if (s[key] === undefined) await chrome.storage.local.remove(key); else await chrome.storage.local.set({ [key]: s[key] });
       }, saved);
     }
   });

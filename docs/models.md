@@ -17,6 +17,7 @@ Pick the model in **Options → AI model**. **Test the model** sends a one-line 
 |---|---|---|---|---|
 | **Chrome's on-device AI (Gemini Nano)** (default) | free | never leaves your computer | fine for checks and short answers, weak for tailoring | none (Chrome downloads it once) |
 | **No language model** | free | stays on your computer | deterministic field filling, keyword-ranked resume and editable cover-letter template | none |
+| **Z.ai GLM Flash** | free text models | sent to Z.ai | questions, checks and documents; one request at a time | Standard API key |
 | **Hosted Google Gemma 4** | free-only models | sent to Google | candidate for checks, questions and documents; local quota tracking | Google AI Studio API key from a free-tier project |
 | **Ollama / LM Studio** on your computer | free | never leaves your computer | good with a 7-8B instruct model | install + one setting (below) |
 | **Google Gemini API, Groq, OpenRouter** | free tiers available | sent to that service | good to excellent | API key |
@@ -32,6 +33,12 @@ resume lines relevant to the questions, and the job description.
 Choose **No language model** when running a local model would slow the computer down. Autofill, resume attachments, saved answers, form navigation and evidence-based questions continue to work. The document editor can rank existing resume bullets and skills against the job and create a factual cover-letter template. Unknown questions are left for the user. If Chrome's selected on-device model cannot generate a draft, the editor uses these local templates and explains the fallback.
 
 For flexible answers and polished documents without local inference, choose **OpenAI-compatible server → Google Gemini Flash-Lite API**, enter your Google AI Studio API key and test the model. [Gemini 3.5 Flash-Lite](https://aistudio.google.com/docs/models/gemini-3.5-flash-lite) is designed for fast, low-cost document processing and supports structured outputs. A hosted service receives the task's applicant and job data.
+
+## Z.ai free text models
+
+Under **Options → AI model**, select **Z.ai GLM Flash (free hosted API with usage tracking)** or open **Z.ai free model and fallback** to configure a backup while keeping your current provider. Create a Standard API key at [Z.ai API keys](https://z.ai/manage-apikey/apikey-list). The available text models are `glm-4.7-flash` and `glm-4.5-flash`, both listed as free in [Z.ai pricing](https://docs.z.ai/guides/overview/pricing#other-pricing). Use an account without a paid balance if pricing changes; the extension cannot verify the account's billing status from its key.
+
+Requests run through the fixed general Z.ai endpoint, one at a time. Z.ai publishes [account-specific concurrency limits](https://docs.z.ai/guides/overview/concept-param#concurrency-limits), so the extension records local request and reported token usage, pauses after overload or rate limiting, and does not impose an arbitrary daily cap. In **Questions & AI answers**, choose either configured free Flash model for a one-off retry. The optional automatic fallback checkbox sends technically failed open questions to the configured Z.ai model after available Nano has been tried. Personal questions returned as ASK_ME remain for review.
 
 ## Gemma 4 free-tier quota tracking
 

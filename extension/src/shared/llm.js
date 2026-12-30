@@ -1,12 +1,13 @@
 /*
  * Job Copilot: which model runs the AI tasks.
  *
- *   settings.llm = { provider: 'nano' | 'rules' | 'ollama' | 'gemma' | 'claude' | 'openai', baseUrl, model, apiKey }
+ *   settings.llm = { provider: 'nano' | 'rules' | 'ollama' | 'gemma' | 'zai' | 'claude' | 'openai', baseUrl, model, apiKey }
  *
  * - nano:   Chrome's built-in Gemini Nano (Prompt API), run by offscreen/nano.js. Free, on-device.
  * - rules:  local profile-based autofill and document templates without a language model.
  * - ollama: Ollama's native local API with constrained output and a bounded context.
  * - gemma:  Google's free-only hosted Gemma 4 models, with a request quota tracker.
+ * - zai:    Z.ai's free GLM Flash text models, serialized with local usage and overload tracking.
  * - claude: the Anthropic API with your key (the same key as "Read my resume with Claude").
  * - openai: any server that speaks the OpenAI chat-completions format: Ollama or LM Studio on your
  *           own computer, or OpenRouter, Groq, Together, OpenAI… (see docs/models.md).
@@ -17,11 +18,15 @@
   const JC = (root.JC = root.JC || {});
   const GEMMA_MODELS = ['gemma-4-26b-a4b-it', 'gemma-4-31b-it'];
   const GOOGLE_API = 'https://generativelanguage.googleapis.com';
+  // https://docs.z.ai/guides/overview/pricing#other-pricing (free text models).
+  const ZAI_MODELS = ['glm-4.7-flash', 'glm-4.5-flash'];
+  const ZAI_API = 'https://api.z.ai/api/paas/v4';
 
   const PROVIDERS = [
     { id: 'nano', name: "Chrome's on-device AI (Gemini Nano): free, private, no setup" },
     { id: 'rules', name: 'No language model (fast local autofill and document templates)' },
     { id: 'gemma', name: 'Google Gemma 4 (free hosted API with quota tracking)' },
+    { id: 'zai', name: 'Z.ai GLM Flash (free hosted API with usage tracking)' },
     { id: 'ollama', name: 'Ollama (local CPU or GPU, optional)' },
     { id: 'openai', name: 'Hosted API or OpenAI-compatible server (Gemini, OpenAI, OpenRouter, LM Studio…)' },
     { id: 'claude', name: 'Claude (Anthropic API key)' },
@@ -56,6 +61,9 @@
       if (url.origin === GOOGLE_API && /^gemma-/i.test(model)) {
         return { provider: 'gemma', apiKey: cfg.apiKey, model, limits: cfg.limits };
       }
+      if (url.origin === 'https://api.z.ai' && /^\/api\/paas\/v4\/?$/.test(url.pathname) && ZAI_MODELS.includes(model.toLowerCase())) {
+        return { provider: 'zai', apiKey: cfg.apiKey, model: model.toLowerCase(), autoFallback: cfg.autoFallback === true };
+      }
     } catch (_) {}
     return cfg;
   }
@@ -65,6 +73,13 @@
     const selected = normalizeConfig(settings && settings.llm);
     const config = selected && selected.provider === 'gemma' ? selected : normalizeConfig(settings && settings.gemmaRetry);
     return config && config.provider === 'gemma' && !problem(config) ? config : null;
+  }
+
+  /** The selected or explicitly saved free Z.ai configuration. */
+  function zaiConfig(settings) {
+    const selected = normalizeConfig(settings && settings.llm);
+    const config = selected && selected.provider === 'zai' ? selected : normalizeConfig(settings && settings.zaiRetry);
+    return config && config.provider === 'zai' && !problem(config) ? config : null;
   }
 
   /** -> { url, init } for one request. `attempt` 0 asks for strict JSON-schema output, 1 plain JSON, 2 free text. */
@@ -91,6 +106,20 @@
           body: JSON.stringify(body),
         },
       };
+    }
+    if (cfg.provider === 'zai') {
+      const why = problem(cfg);
+      if (why) throw new Error(why);
+      // The free GLM Flash endpoint documents text output. Give it the schema in the prompt
+      // and validate the reply through our existing parsers, without unsupported format requests.
+      const body = {
+        model: cfg.model,
+        temperature: 0.2,
+        max_tokens: 8192,
+        stream: false,
+        messages: [{ role: 'system', content: SYSTEM }, { role: 'user', content: schema ? p + '\n\nReturn only a JSON object matching this schema: ' + JSON.stringify(schema) : p }],
+      };
+      return { url: ZAI_API + '/chat/completions', init: { method: 'POST', redirect: 'error', headers: { 'content-type': 'application/json', authorization: 'Bearer ' + cfg.apiKey }, body: JSON.stringify(body) } };
     }
     if (cfg.provider === 'ollama') {
       const body = {
@@ -150,7 +179,12 @@
       return (json.content || []).filter((b) => b.type === 'text').map((b) => b.text).join('');
     }
     const c = json.choices && json.choices[0];
-    return (c && c.message && (c.message.content || '')) || '';
+    const content = (c && c.message && (c.message.content || '')) || '';
+    if (cfg.provider === 'zai') {
+      if (c && c.finish_reason === 'length') throw new Error('Z.ai reached its output limit. Try a smaller batch.');
+      if (typeof content !== 'string' || !content.trim()) throw new Error('Z.ai returned no usable answer.');
+    }
+    return content;
   }
 
   /** What's missing before a provider can run, or ''. */
@@ -160,6 +194,10 @@
     if (cfg.provider === 'gemma') {
       if (!GEMMA_MODELS.includes(cfg.model)) return 'Select one of the approved free Gemma 4 models (26B or 31B).';
       return cfg.apiKey ? '' : 'Add an API key from your Google AI Studio free-tier project.';
+    }
+    if (cfg.provider === 'zai') {
+      if (!ZAI_MODELS.includes(cfg.model)) return 'Select an approved free GLM Flash text model.';
+      return cfg.apiKey ? '' : 'Add your Z.ai Standard API key in Settings.';
     }
     if (cfg.provider === 'ollama') return !cfg.model ? 'Choose or enter an installed Ollama model in options.' : /(?:[-:]cloud)(?:$|[:/])/i.test(cfg.model) ? 'Choose a downloaded local model for Ollama.' : '';
     if (cfg.provider === 'claude') return cfg.apiKey ? '' : 'Add your Anthropic API key in options (Claude API).';
@@ -178,15 +216,17 @@
       const why = problem(cfg);
       if (why) throw new Error(why);
       const gemma = cfg.provider === 'gemma';
-      if (gemma && !usageTracker) throw new Error('Gemma usage tracking is required before making a request.');
+      const zai = cfg.provider === 'zai';
+      if ((gemma || zai) && !usageTracker) throw new Error(`${gemma ? 'Gemma' : 'Z.ai'} usage tracking is required before making a request.`);
       let last = null;
       for (let attempt = 0; attempt < 3; attempt++) {
         const { url, init } = buildRequest(cfg, prompt, schema, attempt);
-        const reservation = gemma ? await usageTracker.reserve(cfg.model, init.body, cfg.limits) : null;
+        const reservation = gemma || zai ? await usageTracker.reserve(cfg.model, init.body, cfg.limits) : null;
         let res;
         try {
           res = await f(url, Object.assign({ signal: AbortSignal.timeout ? AbortSignal.timeout(cfg.provider === 'ollama' ? 240000 : 120000) : undefined }, init));
         } catch (e) {
+          if (zai && reservation) await usageTracker.record(reservation, null, 0);
           throw new Error(`could not reach ${new URL(url).host}: ${e.message || e}${/localhost|127\.0\.0\.1/.test(url) ? ' (is the server running, and does it allow this extension? see docs/models.md)' : ''}`);
         }
         let json = null;
@@ -199,13 +239,13 @@
         if (res.status === 403 && /:11434/.test(url))
           last = new Error('Ollama refused the extension (403). Allow it: run  launchctl setenv OLLAMA_ORIGINS "chrome-extension://*"  then quit and reopen Ollama (see docs/models.md)');
         if (res.status === 401 || res.status === 403 || res.status === 404 || res.status === 429) break; // not a format problem
-        if (gemma && res.status !== 400 && res.status !== 422) break;
+        if (zai || (gemma && res.status !== 400 && res.status !== 422)) break;
         if (!schema) break;
       }
       throw last;
     };
   }
 
-  JC.llm = { PROVIDERS, PRESETS, GEMMA_MODELS, GOOGLE_API, normalizeConfig, gemmaConfig, buildRequest, readResponse, completer, problem };
+  JC.llm = { PROVIDERS, PRESETS, GEMMA_MODELS, GOOGLE_API, ZAI_MODELS, ZAI_API, normalizeConfig, gemmaConfig, zaiConfig, buildRequest, readResponse, completer, problem };
   if (typeof module !== 'undefined' && module.exports) module.exports = JC.llm;
 })(typeof globalThis !== 'undefined' ? globalThis : self);

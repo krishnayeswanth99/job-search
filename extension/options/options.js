@@ -366,7 +366,14 @@ async function renderModel() {
   }
   const limits = JC.gemmaUsage.limitsOf(gemma && gemma.limits);
   for (const [key, value] of Object.entries(limits)) $(`gemma-${key}`).value = value;
+  const zai = llm.provider === 'zai' ? llm : (settings && settings.zaiRetry);
+  if (zai) {
+    $('zai-model').value = JC.llm.ZAI_MODELS.includes(zai.model) ? zai.model : JC.llm.ZAI_MODELS[0];
+    $('zai-apiKey').value = zai.apiKey || '';
+    $('zai-auto-fallback').checked = zai.autoFallback === true;
+  }
   renderModelFields(llm.provider);
+  renderZaiUsage();
 }
 function renderModelFields(provider) {
   const native = provider === 'ollama';
@@ -381,6 +388,7 @@ function renderModelFields(provider) {
   $('llm-claude-note').hidden = provider !== 'claude';
   $('llm-gemma').hidden = provider !== 'gemma';
   if (provider === 'gemma') renderGemmaUsage();
+  if (provider === 'zai') $('llm-zai').open = true;
 }
 function gemmaLimits() {
   return JC.gemmaUsage.limitsOf(Object.fromEntries(Object.keys(JC.gemmaUsage.LIMITS).map((key) => [key, $(`gemma-${key}`).value])));
@@ -404,6 +412,23 @@ async function renderGemmaUsage() {
   }));
 }
 
+function zaiSettings() {
+  return { provider: 'zai', model: $('zai-model').value, apiKey: $('zai-apiKey').value.trim(), autoFallback: $('zai-auto-fallback').checked };
+}
+
+async function renderZaiUsage() {
+  const stored = await chrome.storage.local.get(JC.zaiUsage.STORAGE_KEY);
+  const usage = stored[JC.zaiUsage.STORAGE_KEY];
+  $('zai-usage').replaceChildren(...JC.llm.ZAI_MODELS.map((model) => {
+    const state = JC.zaiUsage.snapshot(usage, model);
+    return el('div', { class: 'gemma-usage-row' },
+      el('strong', {}, model),
+      el('p', { class: 'small' }, `${state.requests.toLocaleString()} requests today (UTC) · ${state.failed} HTTP/network failures`),
+      el('p', { class: 'muted small' }, `${state.inputTokens.toLocaleString()} reported input tokens · ${state.outputTokens.toLocaleString()} reported output tokens${state.reported < state.requests ? ` · ${state.requests - state.reported} without token counts` : ''}`),
+      state.blocked ? el('p', { class: 'warn-text small' }, state.blocked) : null);
+  }));
+}
+
 let modelWrites = Promise.resolve();
 function saveModel() {
   const provider = $('llm-provider').value;
@@ -411,8 +436,9 @@ function saveModel() {
   if (provider === 'openai') llm = { provider, baseUrl: $('llm-baseUrl').value.trim(), model: $('llm-model').value.trim(), apiKey: $('llm-apiKey').value.trim() };
   if (provider === 'ollama') llm.model = $('llm-model').value.trim();
   if (provider === 'gemma') llm = { provider, model: $('gemma-model').value, apiKey: $('gemma-apiKey').value.trim(), limits: gemmaLimits() };
+  if (provider === 'zai') llm = zaiSettings();
   const write = modelWrites.then(async () => {
-    await saveSettingsPatch({ llm });
+    await saveSettingsPatch(provider === 'zai' ? { llm, zaiRetry: llm } : { llm });
     flash('Saved');
   });
   modelWrites = write.catch(() => {});
@@ -433,10 +459,36 @@ for (const id of ['gemma-model', 'gemma-apiKey', 'gemma-rpd', 'gemma-rpm', 'gemm
   saveModel();
   renderGemmaUsage();
 });
+function saveZai() {
+  const config = zaiSettings();
+  const selected = $('llm-provider').value === 'zai';
+  const write = modelWrites.then(async () => {
+    await saveSettingsPatch(selected ? { llm: config, zaiRetry: config } : { zaiRetry: config });
+    flash('Saved');
+  });
+  modelWrites = write.catch(() => {});
+  return write;
+}
+for (const id of ['zai-model', 'zai-apiKey', 'zai-auto-fallback']) $(id).addEventListener('change', saveZai);
+$('zai-test').addEventListener('click', async () => {
+  $('zai-test').disabled = true;
+  $('zai-test-status').textContent = 'Asking Z.ai…';
+  try {
+    await saveZai();
+    const r = await chrome.runtime.sendMessage({ type: 'jc:llm-test', choice: 'zai:' + $('zai-model').value });
+    $('zai-test-status').textContent = r && r.ok ? `Works (${r.ms} ms): "${String(r.reply).slice(0, 80)}"` : `Didn't work: ${(r && r.error) || 'no reply'}`;
+  } catch (error) {
+    $('zai-test-status').textContent = error.message || String(error);
+  } finally {
+    $('zai-test').disabled = false;
+    renderZaiUsage();
+  }
+});
 chrome.storage.onChanged.addListener((changes, area) => {
   if (area === 'local' && changes[JC.gemmaUsage.STORAGE_KEY]) renderGemmaUsage();
+  if (area === 'local' && changes[JC.zaiUsage.STORAGE_KEY]) renderZaiUsage();
 });
-setInterval(renderGemmaUsage, 5000);
+setInterval(() => { renderGemmaUsage(); if ($('llm-zai').open) renderZaiUsage(); }, 5000);
 $('llm-preset').addEventListener('change', () => {
   const p = JC.llm.PRESETS[$('llm-preset').value];
   if (!p) return;

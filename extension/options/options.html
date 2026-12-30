@@ -139,6 +139,19 @@
           <div id="gemma-usage" aria-live="polite"></div>
           <p class="muted small">Requests, retries and tests count toward the local quota. Input usage is estimated until Google returns token counts. Daily usage resets at midnight Pacific. Google also counts requests from other clients sharing your project.</p>
         </div>
+        <details id="llm-zai" class="card">
+          <summary>Z.ai free model and fallback</summary>
+          <div class="grid">
+            <label>Z.ai model<select id="zai-model"><option value="glm-4.7-flash">GLM-4.7-Flash</option><option value="glm-4.5-flash">GLM-4.5-Flash</option></select></label>
+            <label>Z.ai Standard API key<input id="zai-apiKey" type="password" autocomplete="off" spellcheck="false" /></label>
+          </div>
+          <p class="muted small">These two models are currently listed as free. Use an account without a paid balance to avoid charges if pricing changes. Hosted requests send relevant profile and resume text to Z.ai. <a href="https://z.ai/manage-apikey/apikey-list" target="_blank" rel="noopener">API keys</a> · <a href="https://z.ai/manage-apikey/rate-limits" target="_blank" rel="noopener">Account limits</a> · <a href="https://docs.z.ai/guides/overview/pricing#other-pricing" target="_blank" rel="noopener">Pricing</a></p>
+          <label class="check"><input id="zai-auto-fallback" type="checkbox" /> Automatically try free Z.ai after technical AI-answer failures</label>
+          <p class="muted small">Requests run one at a time. Usage is tracked locally, with a cooldown after overload or rate limiting.</p>
+          <div class="buttons"><button id="zai-test">Test Z.ai</button><span id="zai-test-status" class="muted"></span></div>
+          <h3>Z.ai usage in this browser</h3>
+          <div id="zai-usage" aria-live="polite"></div>
+        </details>
         <p id="llm-claude-note" class="muted" hidden>Uses the API key and model from the Claude API section below.</p>
         <div class="buttons"><button id="llm-test">Test the model</button><span id="llm-status" class="muted"></span></div>
       </section>
@@ -199,6 +212,7 @@
     <script src="../src/shared/claude-resume.js"></script>
     <script src="../src/shared/llm.js"></script>
     <script src="../src/shared/gemma-usage.js"></script>
+    <script src="../src/shared/zai-usage.js"></script>
     <script src="options.js"></script>
     <script type="module" src="resume-import.js"></script>
   </body>

@@ -36,6 +36,7 @@ function modelName(cfg) {
   if (cfg.provider === 'claude') return `Claude (${cfg.model || 'claude-haiku-5-5'})`;
   if (cfg.provider === 'rules') return 'Local profile and document templates';
   if (cfg.provider === 'gemma') return `${cfg.model} (free hosted Gemma, quota tracked)`;
+  if (cfg.provider === 'zai') return `${cfg.model} (free hosted Z.ai, usage tracked)`;
   if (cfg.provider === 'ollama') return `${cfg.model || 'Ollama'} (local)`;
   return `${cfg.model || 'model'} at ${cfg.baseUrl || '?'}`;
 }

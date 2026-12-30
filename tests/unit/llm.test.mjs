@@ -65,3 +65,24 @@ test('Gemma retry uses only an explicitly configured tracked free account', () =
   assert.equal(L.gemmaConfig({ llm: { provider: 'gemma', model: L.GEMMA_MODELS[1], apiKey: '' }, gemmaRetry: config }), null, 'clearing current key cannot resurrect an old account');
   assert.equal(L.gemmaConfig({ llm: { provider: 'openai', model: 'paid-model', apiKey: 'x' } }), null);
 });
+
+test('Z.ai free provider uses only official model IDs and the fixed chat endpoint', () => {
+  const cfg = { provider: 'zai', model: 'glm-4.7-flash', apiKey: 'test-only', baseUrl: 'https://ignored.example' };
+  const request = L.buildRequest(cfg, 'answer', { type: 'object' });
+  const body = JSON.parse(request.init.body);
+  assert.equal(request.url, 'https://api.z.ai/api/paas/v4/chat/completions');
+  assert.equal(request.init.headers.authorization, 'Bearer test-only');
+  assert.equal(request.init.redirect, 'error');
+  assert.equal(body.model, 'glm-4.7-flash');
+  assert.equal(body.stream, false);
+  assert.equal(body.response_format, undefined);
+  assert.match(body.messages[1].content, /JSON object matching this schema/);
+  for (const model of ['glm-4.7', 'glm-4.7-flashx', 'glm-5.3-flash']) assert.throws(() => L.buildRequest({ ...cfg, model }, 'answer'), /approved free/);
+  assert.equal(L.buildRequest({ ...cfg, model: 'glm-4.5-flash' }, 'answer').url, request.url);
+  assert.equal(L.readResponse(cfg, { choices: [{ message: { content: '{"answers":{}}', reasoning_content: 'ignore me' } }] }), '{"answers":{}}');
+  assert.throws(() => L.readResponse(cfg, { choices: [{ finish_reason: 'length', message: { content: '{' } }] }), /output limit/);
+  assert.equal(L.normalizeConfig({ provider: 'openai', baseUrl: 'https://api.z.ai/api/paas/v4/', model: 'GLM-4.7-Flash', apiKey: 'test-only' }).provider, 'zai');
+  assert.equal(L.normalizeConfig({ provider: 'openai', baseUrl: 'https://api.z.ai.attacker.example/api/paas/v4', model: 'glm-4.7-flash' }).provider, 'openai');
+  assert.equal(L.zaiConfig({ llm: { provider: 'nano' }, zaiRetry: { ...cfg, autoFallback: true } }).autoFallback, true);
+  assert.equal(L.zaiConfig({ llm: { ...cfg, apiKey: '' }, zaiRetry: cfg }), null);
+});

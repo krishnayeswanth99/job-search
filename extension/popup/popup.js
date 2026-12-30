@@ -147,23 +147,35 @@ chrome.storage.onChanged.addListener((ch, area) => {
     renderLive.t = setTimeout(renderLive, 200);
   }
   if (area === 'session' && tabId && (ch['fill:' + tabId] || ch['ai-answer:' + tabId])) scheduleAskRefresh();
-  if (area === 'local' && (ch.settings || ch[globalThis.JC.gemmaUsage.STORAGE_KEY])) {
-    renderGemmaStatus();
+  if (area === 'local' && (ch.settings || ch[globalThis.JC.gemmaUsage.STORAGE_KEY] || ch[globalThis.JC.zaiUsage.STORAGE_KEY])) {
+    renderHostedStatus();
     if (tabId && !$('ask').hidden) scheduleAskRefresh();
   }
 });
 
-async function renderGemmaStatus() {
+async function renderHostedStatus() {
   const JC = globalThis.JC;
-  const stored = await chrome.storage.local.get(['settings', JC.gemmaUsage.STORAGE_KEY]);
+  const stored = await chrome.storage.local.get(['settings', JC.gemmaUsage.STORAGE_KEY, JC.zaiUsage.STORAGE_KEY]);
   const config = JC.llm.normalizeConfig(stored.settings && stored.settings.llm);
   $('gemma-status').hidden = !config || config.provider !== 'gemma';
-  if ($('gemma-status').hidden) return;
-  const state = JC.gemmaUsage.snapshot(stored[JC.gemmaUsage.STORAGE_KEY], config.model, config.limits);
-  $('gemma-status').textContent = `Gemma free tier · ${state.requests.toLocaleString()} / ${state.limits.rpd.toLocaleString()} requests today${state.blocked ? ' · ' + state.blocked : ''}`;
+  if (!$('gemma-status').hidden) {
+    const state = JC.gemmaUsage.snapshot(stored[JC.gemmaUsage.STORAGE_KEY], config.model, config.limits);
+    $('gemma-status').textContent = `Gemma free tier · ${state.requests.toLocaleString()} / ${state.limits.rpd.toLocaleString()} requests today${state.blocked ? ' · ' + state.blocked : ''}`;
+  }
+  const zai = JC.llm.zaiConfig(stored.settings);
+  $('zai-status').hidden = !zai;
+  if (zai) {
+    const usage = stored[JC.zaiUsage.STORAGE_KEY];
+    const state = JC.zaiUsage.snapshot(usage, zai.model);
+    const total = JC.llm.ZAI_MODELS.reduce((sum, model) => sum + JC.zaiUsage.snapshot(usage, model).requests, 0);
+    $('zai-status').textContent = `Free Z.ai · ${total.toLocaleString()} requests today (UTC)${state.active ? ' · one request running' : ''}${state.blocked ? ' · ' + state.blocked : ''}`;
+  }
 }
-renderGemmaStatus();
-setInterval(() => { if (!$('gemma-status').hidden) renderGemmaStatus(); }, 5000);
+renderHostedStatus();
+setInterval(() => {
+  if (!$('gemma-status').hidden || !$('zai-status').hidden) renderHostedStatus();
+  if (!$('ask').hidden && !askBusy && !answerRunning && askOptions.some((model) => String(model.blocked || '').startsWith('Z.ai model paused'))) scheduleAskRefresh();
+}, 5000);
 if (isPanel) {
   // The side panel stays open: follow the tab you switch to, and reload with the page.
   chrome.tabs.onActivated.addListener(() => location.reload());
@@ -360,7 +372,7 @@ async function askContext() {
     send('scanForm').catch(() => null),
     chrome.tabs.get(id).catch(() => null),
     chrome.storage.session.get(['fill:' + id, 'ai-answer:' + id]).catch(() => ({})),
-    chrome.storage.local.get(['settings', globalThis.JC.gemmaUsage.STORAGE_KEY]),
+    chrome.storage.local.get(['settings', globalThis.JC.gemmaUsage.STORAGE_KEY, globalThis.JC.zaiUsage.STORAGE_KEY]),
   ]);
   if (!scan || !scan.ok || !tab || id !== tabId) return null;
   const data = stored['fill:' + id];
@@ -370,7 +382,7 @@ async function askContext() {
   const fields = globalThis.JC.ask.mergeOpenFields(scan.fields, fill && fill.needsInput);
   const refs = new Set(fields.map((f) => f.ref));
   const state = matchingAnswer && (!matchingAnswer.questionIds || matchingAnswer.questionIds.some((ref) => refs.has(ref))) ? matchingAnswer : null;
-  return { scan, fill, state, fields, questions: globalThis.JC.ask.questionsFrom(fields), eligible: globalThis.JC.ask.autoQuestionsFrom(fields), settings: local.settings, usage: local[globalThis.JC.gemmaUsage.STORAGE_KEY] };
+  return { scan, fill, state, fields, questions: globalThis.JC.ask.questionsFrom(fields), eligible: globalThis.JC.ask.autoQuestionsFrom(fields), settings: local.settings, usage: local[globalThis.JC.gemmaUsage.STORAGE_KEY], zaiUsage: local[globalThis.JC.zaiUsage.STORAGE_KEY] };
 }
 
 async function currentQuestions() {
@@ -425,11 +437,13 @@ async function refreshAsk(force = false) {
   const JC = globalThis.JC;
   const config = JC.llm.normalizeConfig((ctx.settings && ctx.settings.llm) || { provider: 'nano' });
   const gemma = JC.llm.gemmaConfig(ctx.settings);
+  const zai = JC.llm.zaiConfig(ctx.settings);
   const previousChoice = $('ask-model').value;
   const models = [];
   if (config.provider !== 'nano' && config.provider !== 'rules') {
     const quota = config.provider === 'gemma' ? JC.gemmaUsage.snapshot(ctx.usage, config.model, config.limits) : null;
-    models.push({ value: 'selected', label: `Selected: ${config.model || config.provider}`, blocked: config.provider === 'gemma' ? JC.llm.problem(config) || (quota && quota.blocked) : '', note: quota ? `Gemma: ${quota.requests} / ${quota.limits.rpd} requests today.` : '' });
+    const zaiState = config.provider === 'zai' ? JC.zaiUsage.snapshot(ctx.zaiUsage, config.model) : null;
+    models.push({ value: 'selected', label: `Selected: ${config.model || config.provider}`, blocked: config.provider === 'gemma' || config.provider === 'zai' ? JC.llm.problem(config) || (quota && quota.blocked) || (zaiState && zaiState.blocked) : '', note: quota ? `Gemma: ${quota.requests} / ${quota.limits.rpd} requests today.` : zaiState ? `Free Z.ai: ${zaiState.requests} requests today (UTC).` : '' });
   }
   if (nanoAvailability === null) {
     nanoAvailability = typeof LanguageModel !== 'undefined' ? await LanguageModel.availability(NANO_LANG).catch(() => 'unavailable') : 'unavailable';
@@ -443,6 +457,12 @@ async function refreshAsk(force = false) {
     models.push({ value: 'gemma:' + model, label: `Free Gemma ${model.includes('26b') ? '26B' : '31B'}`, blocked: quota.blocked, note: `Gemma: ${quota.requests} / ${quota.limits.rpd} requests today.` });
   }
   else if (config.provider !== 'gemma') models.push({ value: 'gemma-unconfigured', label: 'Gemma (configure in Settings)', blocked: 'Add a free-tier Gemma key in Settings to use hosted retries.' });
+  if (zai) for (const model of JC.llm.ZAI_MODELS) {
+    if (config.provider === 'zai' && config.model === model) continue;
+    const state = JC.zaiUsage.snapshot(ctx.zaiUsage, model);
+    models.push({ value: 'zai:' + model, label: `Free Z.ai ${model}`, blocked: state.blocked, note: `Free Z.ai: ${state.requests} requests today (UTC). Calls are queued.` });
+  }
+  else if (config.provider !== 'zai') models.push({ value: 'zai-unconfigured', label: 'Z.ai (configure in Settings)', blocked: 'Add a free Z.ai Standard API key in Settings to use hosted retries.' });
   askOptions = models;
   $('ask-model').replaceChildren(...models.map((model) => el('option', { value: model.value }, model.label)));
   if (models.some((m) => m.value === previousChoice)) $('ask-model').value = previousChoice;

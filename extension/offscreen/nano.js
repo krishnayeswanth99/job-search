@@ -1,7 +1,7 @@
 /*
- * Job Copilot: runs the Prompt API and configured Ollama or Gemma inference for the service worker.
+ * Job Copilot: runs the Prompt API and configured Ollama, Gemma or Z.ai inference for the service worker.
  * The tasks (field check, answer check, answers, tailoring) live in src/shared/ai-tasks.js.
- * The service worker persists hosted Gemma usage before each request and after each response.
+ * The service worker persists hosted free-model usage before each request and after each response.
  */
 const LANG = { expectedInputs: [{ type: 'text', languages: ['en'] }], expectedOutputs: [{ type: 'text', languages: ['en'] }] };
 let session = null;
@@ -60,7 +60,18 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
       if (!r || !r.ok) throw new Error((r && r.error) || 'Could not record Gemma usage.');
     },
   };
-  const complete = config && ['ollama', 'gemma'].includes(config.provider) ? JC.llm.completer(config, fetch, guardedTracker) : nanoComplete;
+  const zaiTracker = {
+    async reserve(model) {
+      const r = await chrome.runtime.sendMessage({ type: 'jc:zai-reserve', model, apiKey: config.apiKey, oneOffZai: msg.oneOffZai === true });
+      if (!r || !r.ok) throw new Error((r && r.error) || 'Could not reserve Z.ai usage.');
+      return r.reservation;
+    },
+    async record(reservation, response, status, retryAfter) {
+      const r = await chrome.runtime.sendMessage({ type: 'jc:zai-record', reservation, response: response && { usage: response.usage, error: response.error }, status, retryAfter });
+      if (!r || !r.ok) throw new Error((r && r.error) || 'Could not record Z.ai usage.');
+    },
+  };
+  const complete = config && ['ollama', 'gemma', 'zai'].includes(config.provider) ? JC.llm.completer(config, fetch, config.provider === 'zai' ? zaiTracker : guardedTracker) : nanoComplete;
   // Inference can outlast the worker's idle lifetime; keep its message channel active.
   const heartbeat = setInterval(() => chrome.runtime.sendMessage({ type: 'jc:ai-heartbeat' }).catch(() => {}), 15000);
   const running = taskQueue.then(() => task(Object.assign({ small: true, batch: 3 }, msg.args), complete));

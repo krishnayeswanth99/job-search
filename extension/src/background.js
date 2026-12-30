@@ -5,9 +5,10 @@
  * - Fetches local files for attachFile (localhost only).
  * - Maintains the toolbar badge.
  */
-importScripts('shared/config.js', 'shared/profile-schema.js', 'shared/field-rules.js', 'shared/ask-prompt.js', 'shared/nano-check.js', 'shared/draft.js', 'shared/ai-tasks.js', 'shared/llm.js', 'shared/gemma-usage.js', 'shared/pdf-writer.js', 'shared/latex-writer.js');
+importScripts('shared/config.js', 'shared/profile-schema.js', 'shared/field-rules.js', 'shared/ask-prompt.js', 'shared/nano-check.js', 'shared/draft.js', 'shared/ai-tasks.js', 'shared/llm.js', 'shared/gemma-usage.js', 'shared/zai-usage.js', 'shared/pdf-writer.js', 'shared/latex-writer.js');
 
 const gemmaTracker = self.JC.gemmaUsage.createTracker(chrome.storage.local);
+const zaiTracker = self.JC.zaiUsage.createTracker(chrome.storage.local);
 
 const FRAME_CMDS = new Set(['startApplication', 'nextStep', 'ping', 'detect', 'extractJobs', 'loadMoreJobs', 'resolveApplyLinks', 'stopResolve', 'extractJob', 'scanForm', 'autofill', 'fillField', 'attachFile', 'followApply', 'reviewFix', 'showField', 'flagFields']);
 
@@ -630,10 +631,10 @@ async function llmConfig() {
 }
 
 /**
- * Run an AI task (src/shared/ai-tasks.js) on the chosen model. Nano, Ollama and tracked Gemma run
+ * Run an AI task (src/shared/ai-tasks.js) on the chosen model. Nano, Ollama, Gemma and Z.ai run
  * in the offscreen page; other HTTP providers run here. Tests can store a canned Nano reply.
  */
-async function runAI(kind, args, selectedConfig, oneOffGemma = false) {
+async function runAI(kind, args, selectedConfig, oneOffFree = false) {
   const cfg = selectedConfig || await llmConfig();
   const { __testNanoReply } = await chrome.storage.local.get('__testNanoReply');
   args = Object.assign({ testReply: __testNanoReply }, args);
@@ -642,9 +643,9 @@ async function runAI(kind, args, selectedConfig, oneOffGemma = false) {
     if (kind === 'tailor') return { ok: true, draft: self.JC.draft.fromProfile(args.profile, args.job, args.resumeText, args.documents) };
     return { ok: false, error: 'No language model is selected.' };
   }
-  if (cfg.provider === 'nano' || cfg.provider === 'ollama' || cfg.provider === 'gemma' || args.testReply) {
+  if (['nano', 'ollama', 'gemma', 'zai'].includes(cfg.provider) || args.testReply) {
     await ensureOffscreen();
-    return chrome.runtime.sendMessage({ target: 'offscreen', type: 'jc:ai', kind, args, config: ['ollama', 'gemma'].includes(cfg.provider) ? cfg : undefined, oneOffGemma });
+    return chrome.runtime.sendMessage({ target: 'offscreen', type: 'jc:ai', kind, args, config: ['ollama', 'gemma', 'zai'].includes(cfg.provider) ? cfg : undefined, oneOffGemma: oneOffFree && cfg.provider === 'gemma', oneOffZai: oneOffFree && cfg.provider === 'zai' });
   }
   try {
     return await self.JC.aiTasks[kind](Object.assign({ batch: 8, small: false }, args), self.JC.llm.completer(cfg));
@@ -739,6 +740,12 @@ async function answerConfig(choice, settings) {
     if (!saved || !self.JC.llm.GEMMA_MODELS.includes(model)) throw new Error('Configure a free Gemma API key in Settings first.');
     return { ...saved, model };
   }
+  if (typeof choice === 'string' && choice.startsWith('zai:')) {
+    const model = choice.slice(4);
+    const saved = self.JC.llm.zaiConfig(settings);
+    if (!saved || !self.JC.llm.ZAI_MODELS.includes(model)) throw new Error('Configure a free Z.ai API key in Settings first.');
+    return { ...saved, model };
+  }
   if (!choice || choice === 'selected') return llmConfig();
   throw new Error('Unknown retry model.');
 }
@@ -822,14 +829,14 @@ async function answerOpen(tabId, { manual = false, needsInput, url, choice = 'se
         return { overrides: {}, askMe: [], failedIds: group.map((q) => q.id), problems: [String(e.message || e)] };
       }
     };
-    const oneOff = typeof choice === 'string' && choice.startsWith('gemma:');
+    const oneOff = typeof choice === 'string' && /^(gemma|zai):/.test(choice);
     const primary = await run(questions, cfg, oneOff);
     let overrides = primary.overrides || {};
     result.askMe = [...(primary.askMe || [])];
     result.problems = [...(primary.problems || [])];
     // An explicit ASK_ME means the profile does not establish an answer. Only retry technical
-    // failures automatically, and only with Nano already available (no download or paid request).
-    const failed = new Set(primary.failedIds || []);
+    // failures automatically: try already available Nano, then an enabled free Z.ai fallback.
+    let failed = new Set(primary.failedIds || []);
     if (!manual && cfg.provider !== 'nano' && failed.size && await nanoReady()) {
       const retry = questions.filter((q) => failed.has(q.id));
       result.fallback = 'Gemini Nano';
@@ -838,6 +845,21 @@ async function answerOpen(tabId, { manual = false, needsInput, url, choice = 'se
       overrides = { ...overrides, ...(extra.overrides || {}) };
       result.askMe.push(...(extra.askMe || []));
       result.problems.push(...(extra.problems || []));
+      failed = new Set(extra.failedIds || []);
+    }
+    const zai = self.JC.llm.zaiConfig(settings);
+    if (!manual && cfg.provider !== 'zai' && zai && zai.autoFallback === true && failed.size) {
+      const open = await openAnswerFields(tabId, url);
+      const current = new Set(open ? self.JC.ask.autoQuestionsFrom(open.fields).map((q) => q.id) : []);
+      const retry = questions.filter((q) => failed.has(q.id) && current.has(q.id));
+      if (retry.length) {
+        result.fallback = [result.fallback, zai.model].filter(Boolean).join(' → ');
+        await publish({ status: 'running', fallback: result.fallback, problems: result.problems });
+        const extra = await run(retry, zai, true);
+        overrides = { ...overrides, ...(extra.overrides || {}) };
+        result.askMe.push(...(extra.askMe || []));
+        result.problems.push(...(extra.problems || []));
+      }
     }
     result.drafted = Object.keys(overrides).length;
     const beforeFill = await openAnswerFields(tabId, url);
@@ -991,6 +1013,16 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         await gemmaTracker.record(msg.reservation, msg.response, msg.status, msg.retryAfter);
         return { ok: true };
       }
+      if (msg.type === 'jc:zai-reserve') {
+        const { settings } = await chrome.storage.local.get('settings');
+        const current = msg.oneOffZai ? self.JC.llm.zaiConfig(settings) : await llmConfig();
+        if (!current || current.provider !== 'zai' || (!msg.oneOffZai && current.model !== msg.model) || !self.JC.llm.ZAI_MODELS.includes(msg.model) || current.apiKey !== msg.apiKey) throw new Error('Z.ai settings changed. Retry with a configured free model.');
+        return { ok: true, reservation: await zaiTracker.reserve(msg.model) };
+      }
+      if (msg.type === 'jc:zai-record') {
+        await zaiTracker.record(msg.reservation, msg.response, msg.status, msg.retryAfter);
+        return { ok: true };
+      }
     }
     if (msg.type === 'jc:settings-patch' && fromExt) {
       const write = settingsWrites.then(async () => {
@@ -1001,6 +1033,8 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           const previous = self.JC.llm.normalizeConfig(settings && settings.llm);
           if (selected && selected.provider === 'gemma') next.gemmaRetry = selected;
           else if (previous && previous.provider === 'gemma') next.gemmaRetry = previous;
+          if (selected && selected.provider === 'zai') next.zaiRetry = selected;
+          else if (previous && previous.provider === 'zai' && !msg.patch.zaiRetry) next.zaiRetry = previous;
         }
         await chrome.storage.local.set({ settings: next });
         return { ok: true };
@@ -1227,9 +1261,9 @@ async function createDraft({ tabId, general, documents, templateOnly }) {
   const draftJob = job && Object.assign({ key }, job);
   let res = templateOnly ? { ok: true, draft: self.JC.draft.fromProfile(profile, draftJob, resumeText, documents) } : await runAI('tailor', { profile: self.JC.normalizeProfile(profile), resumeText, job: draftJob, documents }).catch((e) => ({ ok: false, error: String(e.message || e) }));
   let provider = templateOnly ? 'rules' : cfg.provider;
-  if ((!res || !res.ok) && ['nano', 'gemma'].includes(cfg.provider)) {
+  if ((!res || !res.ok) && ['nano', 'gemma', 'zai'].includes(cfg.provider)) {
     const fallback = self.JC.draft.fromProfile(profile, draftJob, resumeText, documents);
-    const model = cfg.provider === 'gemma' ? 'Gemma' : 'Chrome AI';
+    const model = cfg.provider === 'gemma' ? 'Gemma' : cfg.provider === 'zai' ? 'Z.ai' : 'Chrome AI';
     fallback.warnings.unshift(`${model} could not write the draft (${(res && res.error) || 'no reply'}). Used local profile text and templates instead.`);
     res = { ok: true, draft: fallback };
     provider = 'rules';
@@ -1269,7 +1303,13 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   const fromExt = sender.id === chrome.runtime.id && String(sender.url || '').startsWith(chrome.runtime.getURL(''));
   if (!fromExt || !msg || !/^jc:(draft-|llm-test)/.test(msg.type || '')) return;
   (async () => {
-    if (msg.type === 'jc:llm-test') return runAI('ping', { testReply: undefined });
+    if (msg.type === 'jc:llm-test') {
+      if (typeof msg.choice === 'string' && msg.choice.startsWith('zai:')) {
+        const { settings } = await chrome.storage.local.get('settings');
+        return runAI('ping', { testReply: undefined }, await answerConfig(msg.choice, settings), true);
+      }
+      return runAI('ping', { testReply: undefined });
+    }
     if (msg.type === 'jc:draft-for-tab') {
       const key = msg.general ? 'general' : await draftKeyFor(msg.tabId);
       const job = msg.general ? null : await jobFor(msg.tabId).catch(() => null);

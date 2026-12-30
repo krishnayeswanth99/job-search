@@ -12,7 +12,8 @@
   const JC = (root.JC = root.JC || {});
 
   const SKIP_TYPES = new Set(['file', 'password', 'hidden']);
-  const NEVER_ASK = new Set(['consent', 'transgender', 'gender', 'race', 'hispanicLatino', 'veteran', 'disability', 'sexualOrientation']);
+  const NEVER_ASK = new Set(['consent', 'transgender', 'gender', 'race', 'hispanicLatino', 'veteran', 'disability', 'sexualOrientation', 'pronouns', 'sexAtBirth', 'legalSex', 'identityQuestion', 'originRegion']);
+  const isIdentityField = (key, label) => NEVER_ASK.has(key) || (JC.rules && JC.rules.isIdentityField(key, label));
 
   // Custom dropdowns that could not be matched report the options they showed ("options seen: a | b").
   const seenOptions = (f) => {
@@ -23,7 +24,7 @@
   function questionsFrom(fields) {
     return (fields || [])
       .map((f) => (f && (!f.options || !f.options.length) && seenOptions(f).length ? Object.assign({}, f, { options: seenOptions(f) }) : f))
-      .filter((f) => f && f.ref && !f.hasValue && !SKIP_TYPES.has(f.type) && !NEVER_ASK.has(f.profileKey) && (f.label || '').trim().length >= 3)
+      .filter((f) => f && f.ref && !f.hasValue && !SKIP_TYPES.has(f.type) && !isIdentityField(f.profileKey, f.label) && (f.label || '').trim().length >= 3)
       .filter((f) => f.required || !f.profileKey || f.profileKey === 'desiredPay' || f.profileKey === 'currentPay')
       .map((f) => ({ id: f.ref, label: f.label.trim().slice(0, 400), type: f.type, required: !!f.required, options: (f.options || []).filter(Boolean).slice(0, 40), maxLength: f.maxLength || undefined }));
   }
@@ -35,7 +36,7 @@
   function autoQuestionsFrom(fields) {
     return questionsFrom(fields).filter((q) => {
       const f = (fields || []).find((x) => x.ref === q.id) || {};
-      return !NOT_AUTOMATIC.test(q.label) && !['desiredPay', 'currentPay', 'desiredSalary', 'desiredHourlyRate', 'coverLetterText'].includes(f.profileKey) && !/^consent/.test(f.reason || '');
+      return !NOT_AUTOMATIC.test(q.label) && !['desiredPay', 'currentPay', 'desiredSalary', 'desiredHourlyRate', 'coverLetterText', 'region', 'country', 'state', 'preferredRegion', 'regionQuestion'].includes(f.profileKey) && !/^consent/.test(f.reason || '');
     });
   }
 
@@ -79,7 +80,7 @@
     return s.length > n ? s.slice(0, n) + ' …[truncated]' : s;
   }
 
-  function profileText(p) {
+  function profileText(p, questions, job) {
     if (!p) return '(no profile saved)';
     const lines = [];
     const add = (k, v) => v && String(v).trim() && lines.push(`- ${k}: ${String(v).trim()}`);
@@ -127,8 +128,8 @@
     const edu = (p.educationHistory || []).slice(0, 4).map((e) => [e.degree, e.fieldOfStudy, e.school, e.end && e.end.slice(0, 4)].filter(Boolean).join(', '));
     if (edu.length) lines.push('- Schools: ' + edu.join('; '));
     add('Languages', w.languages);
-    const saved = (p.answers || []).filter((x) => x && x.question && x.answer && x.scope !== 'company').slice(0, 30);
-    if (saved.length) lines.push('- Answers I have given before:\n' + saved.map((x) => `  - Q: ${clip(x.question, 200)}\n    A: ${clip(x.answer, 600)}`).join('\n'));
+    const saved = JC.rules ? JC.rules.relevantSavedAnswers(p.answers, (questions || []).map((q) => q.label), { company: job && job.company }, 8, true) : [];
+    if (saved.length) lines.push('- Relevant previous answers (reuse only when the question and context mean the same thing):\n' + saved.map((x) => `  - Q: ${clip(x.question, 200)}\n    A: ${clip(x.answer, 600)}`).join('\n'));
     return lines.join('\n');
   }
 
@@ -158,7 +159,7 @@
       job && job.description ? '\n### Job description\n' + clip(job.description, 6000) : '',
       '',
       '## My profile',
-      profileText(profile),
+      profileText(profile, questions, job),
       '',
       '## My resume',
       resumeText ? clip(resumeText, 12000) : '(not available: use the profile only)',
@@ -259,7 +260,7 @@
       'Answer "ASK_ME" when a fact is missing or it is a personal choice (salary, relocation, start date).',
       `Job: ${(job && job.title) || ''} at ${(job && job.company) || ''}`,
       job && job.description ? 'Job (key lines): ' + compactJob(job.description, 1400) : '',
-      'About me:\n' + profileText(profile),
+      'About me:\n' + profileText(profile, questions, job),
       resumeText ? 'Resume (the parts that matter for these questions):\n' + relevantResume(resumeText, questions, 3000) : '',
       'Questions:\n' + JSON.stringify(qs),
     ]

@@ -36,6 +36,7 @@
     }
     const el = f.el;
     if (f.type === 'select') return el.selectedIndex > 0 || (el.selectedIndex === 0 && el.value) ? (el.options[el.selectedIndex] || {}).text || '' : '';
+    if (f.type === 'listbox') return f.listboxEmpty ? '' : f.listboxText || '';
     if (f.type === 'checkbox') return ''; // single checkboxes are acknowledgements, not answers
     if (f.type === 'radio') return el.checked ? JC.fields.labelFor(el) || el.value : '';
     return el.value || '';
@@ -48,13 +49,14 @@
     for (const f of fields) {
       if (['file', 'password', 'hidden', 'email', 'tel'].includes(f.type)) continue;
       // Only questions the profile can't answer: custom questions, plus per-skill "years with X".
-      if (f.key && !(f.key === 'yearsExperience' && /\bwith\b|\busing\b|\bin\b/i.test(f.label || ''))) continue;
+      const chosenRegion = ['region', 'preferredRegion', 'regionQuestion'].includes(f.key) && JC.autofill.wasTouched(f);
+      if (f.key && !chosenRegion && !(f.key === 'yearsExperience' && /\bwith\b|\busing\b|\bin\b/i.test(f.label || ''))) continue;
       if (f.key && R.NEVER_REMEMBER.has(f.key)) continue;
       const question = (f.label || '').trim();
-      if (!question || question.length < 6 || /^(type your response|select\.*|choose\.*|answer)$/i.test(question)) continue;
+      if (!question || (question.length < 6 && !chosenRegion) || /^(type your response|select\.*|choose\.*|answer)$/i.test(question)) continue;
       if (/captcha|password|social security|ssn|date of birth|birth ?date|passport|driver'?s licen[cs]e|bank|routing|credit card/i.test(question)) continue;
       const answer = valueOf(f).trim();
-      if (answer) items.push({ question, answer, type: f.type });
+      if (answer) items.push({ question, answer, type: f.type, profileKey: f.key });
     }
     return items;
   }

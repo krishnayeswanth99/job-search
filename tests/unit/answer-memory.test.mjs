@@ -66,3 +66,21 @@ test('company-specific detection', () => {
   assert.ok(isCompanySpecific('Tell us about yourself', 'I have long admired Acme', 'acme'));
   assert.ok(!isCompanySpecific('What is your favorite robot?', 'R2-D2', 'acme'));
 });
+
+test('previous answers transfer across equivalent questions without crossing intents', () => {
+  const answers = [
+    { question: 'What is your geographic region?', answer: 'South Asia', source: 'remembered' },
+    { question: 'Are you willing to work on weekends?', answer: 'Yes', source: 'remembered' },
+    { question: 'Gender', answer: 'Male' },
+    { question: 'Preferred region', answer: 'Europe' },
+  ];
+  assert.equal(matchSavedAnswer('Region of residence', answers, { profileKey: 'region' }), 'South Asia');
+  assert.equal(matchSavedAnswer('Can you work weekends?', answers, {}), 'Yes');
+  assert.equal(matchSavedAnswer('What is your gender identity?', answers, {}), 'Male');
+  assert.equal(matchSavedAnswer('Region preference', answers, { profileKey: 'preferredRegion' }), 'Europe');
+  assert.equal(matchSavedAnswer('Sex assigned at birth', answers, {}), null);
+  assert.equal(matchSavedAnswer('Region of origin', answers, {}), null);
+  assert.equal(matchSavedAnswer('Gender identity', [{ question: 'Gender', answer: 'Male', source: 'remembered' }], {}), null);
+  assert.equal(matchSavedAnswer('Region of residence', [...answers, { question: 'Current region', answer: 'East Asia' }], { profileKey: 'region' }), null);
+  assert.equal(mergeAnswers([], [{ question: 'Region of origin', answer: 'South Asia' }, { question: 'Region', answer: 'South Asian', profileKey: 'race' }], {}).added, 0);
+});

@@ -327,3 +327,41 @@ test('years questions: "ML" counts as machine learning; unanswered ones say what
   assert.ok(d.total > 4 && d.years === 0);
   assert.equal(JC.rules.yearsAnswer('Do you have 2+ years of AI experience?', JC.normalizeProfile({ experience: [{ title: 'Engineer', start: '2020-01', end: '2021-01', description: 'Email marketing' }] }), now), 'No');
 });
+
+test('location categories follow the country and offered regions', () => {
+  const options = (...labels) => labels.map((text) => ({ text, value: text }));
+  assert.equal(key({ label: 'Region', type: 'select', optionsText: 'Asia | Southern Asia | Southeast Asia' }), 'region');
+  assert.equal(key({ label: 'Country/Region of Residence', type: 'select', optionsText: 'Asia | Europe' }), 'region');
+  assert.equal(key({ label: 'State/Region', type: 'select', optionsText: 'Texas | California' }), 'state');
+  assert.equal(key({ label: 'Preferred region', type: 'select' }), 'preferredRegion');
+  assert.equal(key({ label: 'Region of origin', type: 'select' }), 'originRegion');
+  assert.equal(key({ label: 'Region', type: 'select', optionsText: 'South Asian | East Asian | Southeast Asian' }), 'race');
+  assert.equal(chooseOption(options('Asia', 'South Asia', 'South East Asia'), 'India', 'region'), 1);
+  assert.equal(chooseOption(options('Asia', 'South Asia', 'South East Asia'), 'Singapore', 'region'), 2);
+  assert.equal(chooseOption(options('APAC', 'Europe', 'Asia'), 'India', 'region'), 2);
+  assert.equal(chooseOption(options('EMEA', 'APAC', 'North America'), 'India', 'region'), 1);
+  assert.equal(chooseOption(options('Asia', 'APAC (South Asia)'), 'India', 'region'), 1);
+  assert.equal(chooseOption(options('South East Asia', 'East Asia'), 'India', 'region'), -1);
+  assert.equal(chooseOption(options('South Asian', 'East Asian'), 'India', 'region'), -1);
+  assert.equal(chooseOption(options('South Asia', 'India', 'Asia'), 'India', 'country'), 1);
+  assert.equal(chooseOption(options('South Asia', 'East Asia'), 'Asia', 'region'), -1);
+});
+
+test('identity choices use explicit synonyms and keep distinct questions separate', () => {
+  const options = (...labels) => labels.map((text) => ({ text, value: text }));
+  assert.equal(chooseOption(options('Transgender man', 'Woman', 'Man'), 'Male', 'gender'), 2);
+  assert.equal(chooseOption(options('Man', 'Woman'), 'Female', 'gender'), 1);
+  assert.equal(chooseOption(options('Transgender man', 'Cisgender man'), 'Male', 'gender'), -1);
+  assert.equal(chooseOption(options('Man', 'Woman'), 'Transgender man', 'gender'), 0);
+  assert.equal(chooseOption(options('Man', 'Non-binary', 'Woman'), 'Nonbinary', 'gender'), 1);
+  assert.equal(chooseOption(options('South Asian', 'Asian'), 'Asian', 'race'), 1);
+  assert.equal(chooseOption(options('Asian', 'White'), 'South Asian', 'race'), 0);
+  assert.equal(chooseOption(options('Asian', 'White'), 'India', 'race'), -1);
+  assert.equal(chooseOption(options('Man', 'Prefer not to answer'), JC.DECLINE, 'gender'), 1);
+  assert.equal(key({ label: 'Sex assigned at birth', type: 'select' }), 'sexAtBirth');
+  assert.equal(key({ label: 'What sex were you assigned at birth?', type: 'select' }), 'sexAtBirth');
+  assert.equal(key({ label: 'How do you identify?', type: 'radio', optionsText: 'Man | Woman | Non-binary' }), 'gender');
+  assert.equal(key({ label: 'Do you identify as male or female?', type: 'select', optionsText: 'Male | Female' }), 'gender');
+  assert.equal(key({ label: 'Gender as listed on your passport', type: 'select' }), 'legalSex');
+  assert.equal(key({ label: 'Gender identity', autocomplete: 'country-name', type: 'select' }), 'gender');
+});

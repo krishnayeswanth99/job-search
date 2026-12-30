@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { loadJC } from './load.mjs';
 
-const JC = loadJC(['shared/config.js', 'shared/profile-schema.js', 'shared/ask-prompt.js']);
+const JC = loadJC(['shared/config.js', 'shared/profile-schema.js', 'shared/field-rules.js', 'shared/ask-prompt.js']);
 const fields = [
   { ref: 'jc-a-1', label: 'First Name', type: 'text', required: true, hasValue: true, profileKey: 'firstName' },
   { ref: 'jc-a-2', label: 'Why do you want to work at Acme?', type: 'textarea', required: true, hasValue: false, maxLength: 500 },
@@ -79,4 +79,17 @@ test('compact job description keeps requirements; unmatched dropdowns pass the o
   assert.match(c, /hybrid in San Mateo/);
   const qs = JC.ask.questionsFrom([{ ref: 'x', label: 'Are you open to working 4 days onsite?', type: 'listbox', required: true, hasValue: false, reason: 'custom dropdown: no matching option found, choose by hand (options seen: Select One | Yes | No | N/A - Within Commuting Distance)' }]);
   assert.deepEqual([...qs[0].options], ['Yes', 'No', 'N/A - Within Commuting Distance']);
+});
+
+test('prior sensitive answers stay local and previous employer answers stay scoped', () => {
+  const profile = JC.normalizeProfile({ answers: [
+    { question: 'What is your gender identity?', answer: 'PRIVATE_GENDER' },
+    { question: 'Why do you want to join the company?', answer: 'OTHER_EMPLOYER_ANSWER', scope: 'company', company: 'globex' },
+    { question: 'Why do you want this role?', answer: 'RELEVANT_ANSWER' },
+  ] });
+  const questions = JC.ask.questionsFrom(fields.concat([{ ref: 'privacy', label: 'Sex assigned at birth', type: 'select', required: true }]));
+  assert.ok(!questions.some((q) => q.id === 'privacy'));
+  const prompt = JC.ask.buildPrompt({ questions, profile, job: { company: 'Acme' } });
+  assert.match(prompt, /RELEVANT_ANSWER/);
+  assert.doesNotMatch(prompt, /PRIVATE_GENDER|OTHER_EMPLOYER_ANSWER/);
 });

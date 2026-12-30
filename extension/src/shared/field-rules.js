@@ -59,7 +59,7 @@
     { key: 'city', re: /\b(city|town)\b/ },
     // "Country/Region of Residence" is the country, not a state: country first.
     { key: 'country', re: /\bcountry\b/ },
-    { key: 'state', re: /\b(state|province|region|county)\b/ },
+    { key: 'state', re: /\b(state|province|county)\b/ },
     { key: 'location', re: /\b(location|where are you (based|located)|current(ly)? (located|based))\b/ },
     { key: 'requiresSponsorship', re: /\b(sponsor(ship)?|visa|h-?1b|work permit status)\b/, q: true },
     { key: 'authorizedToWork', re: /\b((legally )?(authori[sz]ed|eligible|permitted) to work|work authori[sz]ation|right to work|lawfully)\b/, q: true },
@@ -77,13 +77,6 @@
     { key: 'timeZone', re: /\btime ?zone\b/ },
     { key: 'howDidYouHear', re: /^(source|candidate source|job source|recruiting source|referral source)$/ },
     { key: 'howDidYouHear', re: /\b(how did you (first )?(hear|find|learn|come across|discover)|where did you (hear|find|learn)|(referral|application|candidate) source|source of (application|referral)|how you heard)\b/, q: true },
-    { key: 'transgender', re: /\b(transgender|trans experience|gender identity (is|matches|differs)|cisgender)\b/, q: true },
-    { key: 'sexualOrientation', re: /\b(sexual orientation|lgbtq?\+?)\b/, q: true },
-    { key: 'hispanicLatino', re: /\b(hispanic|latin[oax]|latine)\b/, q: true },
-    { key: 'race', re: /\b(races?|racial|ethnicit(y|ies)|ethnic|ethnic origin|ethnic background)\b/, q: true },
-    { key: 'gender', re: /\b(gender|sex)\b/, q: true },
-    { key: 'veteran', re: /\b(veteran|military|armed forces|protected veteran)\b/, q: true },
-    { key: 'disability', re: /\bdisabilit/, q: true },
     { key: 'school', re: /\b(school|university|college|institution)\b/ },
     { key: 'degree', re: /\bdegree\b/ },
     { key: 'fieldOfStudy', re: /\b(field of study|major|discipline|area of study|specialization)\b/ },
@@ -194,6 +187,46 @@
   const CHOICE_TYPES = ['radio', 'select', 'select-one', 'listbox', 'checkbox'];
   const UPLOAD_OPT = /\b(upload|attach|browse|(my |from (my )?)(computer|device|desktop|files?)|local (file|drive))\b/;
   const OTHER_SOURCE = /\b(linked ?in|indeed|dropbox|google drive|one ?drive|box\.com|icloud|seek|manual(ly)?|no thanks|skip|later|don'?t|do not|without|paste|type|copy)\b/;
+
+  /** Keep identity questions distinct from location and ordinary profile fields. */
+  function identityKey(label) {
+    const q = norm(label);
+    if (/^(do you|are you|would you|have you)\b.*\b(men|women|male|female|non[- ]?binary)\b/.test(q) && !/\b(gender|sex)\b/.test(q)) return 'identityQuestion';
+    if (/\b(gender identity.*(matches|differs|same as)|gender.*sex assigned at birth|cisgender)\b/.test(q)) return 'identityQuestion';
+    if (/\b((sex|gender) (?:were you |was )?assigned at birth|birth sex|biological sex|sex at birth)\b/.test(q)) return 'sexAtBirth';
+    if (/\b(legal (sex|gender)|(sex|gender) (on|(?:as )?listed on) (your )?(passport|id|legal documents))\b/.test(q)) return 'legalSex';
+    if (/\b(transgender|trans experience)\b/.test(q)) return 'transgender';
+    if (/\b(sexual orientation|lgbtq?\+?)\b/.test(q)) return 'sexualOrientation';
+    if (/\b(races?|racial|ethnicit(y|ies)|ethnic|ethnic origin|ethnic background|ancestry|heritage)\b/.test(q)) return 'race';
+    if (/\b(hispanic|latin[oax]|latine)\b/.test(q)) return 'hispanicLatino';
+    if (/\b(gender|sex)\b/.test(q)) return 'gender';
+    if (/\bveteran\b|\b(military|armed forces) (status|service)\b/.test(q)) return 'veteran';
+    if (/\bdisabilit/.test(q)) return 'disability';
+    if (/\bpronouns?\b/.test(q)) return 'pronouns';
+    if (/\b(national origin|(country|region|place) of (origin|birth)|birth region|where were you born|where are you originally from)\b/.test(q)) return 'originRegion';
+    return null;
+  }
+
+  const IDENTITY_KEYS = new Set(['gender', 'sexAtBirth', 'legalSex', 'identityQuestion', 'transgender', 'race', 'hispanicLatino', 'veteran', 'disability', 'sexualOrientation', 'pronouns', 'originRegion']);
+  function isIdentityField(key, label) {
+    return IDENTITY_KEYS.has(key) || !!identityKey(label);
+  }
+
+  function regionFieldKey(text, optionsText, type) {
+    const q = norm(text);
+    if (!CHOICE_TYPES.includes(type) && q.length > LONG_LABEL) return null;
+    const region = /\bregion\b/.test(q);
+    const geographicOptions = CHOICE_TYPES.includes(type) && optionsText.split('|').some((s) => !!canonicalRegion(s));
+    if (!region && !(geographicOptions && /\b(country|location|residence|based|located)\b/.test(q))) return null;
+    if (CHOICE_TYPES.includes(type) && /\b(african american|caucasian|hispanic|ethnicity)\b/.test(optionsText)) return 'race';
+    const geographicLabels = optionsText.split('|').map((s) => s.trim()).filter((s) => canonicalRegion(s));
+    if (geographicLabels.length && geographicLabels.every((s) => /\b(asian|african|european|american|middle eastern)$/.test(s)) && !/\b(residence|located|based|live|current)\b/.test(q)) return 'race';
+    if (/\b(origin|birth|ancestry|heritage|nationality|citizenship)\b/.test(q)) return 'originRegion';
+    if (/\b(preferred|preference|desired|interested|apply|applying|relocat\w*|job|role|office)\b/.test(q)) return 'preferredRegion';
+    if (/\b(previous|former|worked|experience|operate|market|coverage|authorized|authorised)\b/.test(q)) return 'regionQuestion';
+    if (/\b(country|state|province|county)\b/.test(q) && !geographicOptions) return null;
+    return 'region';
+  }
 
   /** Index of the "upload a file from my computer" option, or -1. */
   function chooseResumeSource(options) {
@@ -468,9 +501,8 @@
       return { key: 'resumeSource', confidence: 0.8, via: 'options' };
 
     const ac = String(f.autocomplete || '').toLowerCase().split(/\s+/).pop();
-    if (ac && AUTOCOMPLETE[ac] && type !== 'file') return { key: AUTOCOMPLETE[ac], confidence: 0.95, via: 'autocomplete' };
-
     const label = norm(f.label);
+    if (ac && AUTOCOMPLETE[ac] && type !== 'file' && !identityKey(label) && !regionFieldKey(label, ot, type)) return { key: AUTOCOMPLETE[ac], confidence: 0.95, via: 'autocomplete' };
     const attrs = [f.name, f.id, f.automationId, f.placeholder, f.ariaLabel].map(humanize).filter(Boolean);
 
     // One box of a split date (Workday's Month / Day / Year spin boxes). Only today's date (a
@@ -494,6 +526,19 @@
     for (const a of attrs) candidates.push({ text: a, weight: 0.7, long: a.length > LONG_LABEL });
 
     for (const c of candidates) {
+      const via = c.text === label ? 'label' : 'attribute';
+      // Consent always wins. Identity labels take priority over geographic words in the same question.
+      if (!isFile && RULES[0].re.test(c.text)) return { key: 'todayDate', confidence: c.weight, via };
+      if (!isFile && (RULES[1].re.test(c.text) || RULES[2].re.test(c.text))) return { key: 'consent', confidence: c.weight, via };
+      if (!isFile && !/\bpronounc/.test(c.text)) {
+        let identity = identityKey(c.text);
+        const genderOptions = CHOICE_TYPES.includes(type) && ot.split('|').filter((option) => genderIdentity(option)).length >= 2;
+        if (genderOptions && (identity === 'identityQuestion' || (!identity && /\bidentify\b/.test(c.text)))) identity = 'gender';
+        if (identity === 'gender' && !genderOptions && /^(have|do|did|are|were|would|can)\b/.test(c.text) && ot.split('|').some((option) => /^(yes|no)$/.test(option.trim()))) identity = 'identityQuestion';
+        if (identity) return { key: identity, confidence: c.weight, via };
+        const region = regionFieldKey(c.text, ot, type);
+        if (region) return { key: region, confidence: c.weight, via };
+      }
       for (const r of RULES) {
         if (c.long && !r.q) continue;
         if (r.fileOnly && !isFile) continue;
@@ -502,7 +547,6 @@
         if (isFile && !r.fileOnly) continue;
         if (r.re.test(c.text)) {
           if (r.key === 'skip') return null;
-          const via = c.text === label ? 'label' : 'attribute';
           if (r.key === 'pay') {
             const period = payPeriod(payText);
             const key = period === 'annual' ? 'desiredSalary' : period === 'hourly' ? 'desiredHourlyRate' : 'desiredPay';
@@ -541,6 +585,8 @@
         return [p.firstName, p.lastName].filter(Boolean).join(' ');
       case 'location':
         return [p.city, p.state, p.country].filter(Boolean).join(', ');
+      case 'region':
+        return p.country || p.state || '';
       case 'howDidYouHear':
         return profile.howDidYouHear || '';
       case 'consent':
@@ -572,11 +618,11 @@
       }
     }
   }
-  const EEO_DEFAULT_DECLINE = new Set(['gender', 'race', 'hispanicLatino', 'veteran', 'disability', 'sexualOrientation', 'transgender']);
+  const EEO_DEFAULT_DECLINE = new Set(['gender', 'race', 'hispanicLatino', 'veteran', 'disability', 'sexualOrientation', 'transgender', 'sexAtBirth', 'legalSex', 'identityQuestion', 'originRegion']);
 
   const YES = /^(yes|y|true|i am|i do|i have|i will|i can|i identify)\b(?!\s+not)/;
   const NO = /^(no|n|false|i am not|i'm not|i do not|i don't|i will not|i won't|not)\b/;
-  const DECLINE_RE = /(decline|prefer not|not to (say|disclose|answer|self)|don'?t wish|do not wish|choose not|not wish|rather not|do not want|don'?t want|not specified|no answer)/;
+  const DECLINE_RE = /(decline|prefer not|not to (say|disclose|answer|self|respond|provide)|don'?t wish|do not wish|choose not|not wish|rather not|do not want|don'?t want|not specified|not disclosed|no answer|no response|skip this question|withhold)/;
   const PLACEHOLDER = /^(select|choose|please select|--|—|-|pick)/;
 
   const COUNTRY_ALIASES = [
@@ -591,6 +637,216 @@
     const n = norm(v);
     const group = COUNTRY_ALIASES.find((g) => g.includes(n));
     return group ? group : [n];
+  }
+
+  const semanticText = (s) => String(s || '').normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+
+  // ISO country codes grouped by the UN M49 geographic classification. Common recruiter
+  // categories (APAC, EMEA, LATAM) are included only where the location is clearly covered.
+  // https://unstats.un.org/unsd/methodology/m49/overview/
+  const GEO_GROUPS = [
+    ['AF BD BT IN IR MV NP PK LK', 'south asia', 'asia'],
+    ['BN KH ID LA MY MM PH SG TH TL VN', 'southeast asia', 'asia', 'apac'],
+    ['CN HK MO JP KP KR MN TW', 'east asia', 'asia', 'apac'],
+    ['KZ KG TJ TM UZ', 'central asia', 'asia'],
+    ['AM AZ BH CY GE IQ IL JO KW LB OM PS QA SA SY TR AE YE', 'west asia', 'asia', 'emea'],
+    ['US CA BM GL PM', 'north america', 'americas'],
+    ['BZ CR SV GT HN MX NI PA', 'central america', 'latin america', 'north america', 'americas'],
+    ['AI AG AW BS BB BQ VG KY CU CW DM DO GD GP HT JM MQ MS PR BL KN LC MF SX VC TT TC VI', 'caribbean', 'latin america', 'north america', 'americas'],
+    ['AR BO BR CL CO EC FK GF GY PY PE SR UY VE GS', 'south america', 'latin america', 'americas'],
+    ['AX DK EE FI FO GG IS IE IM JE LV LT NO SJ SE GB', 'northern europe', 'europe', 'emea'],
+    ['AT BE FR DE LI LU MC NL CH', 'western europe', 'europe', 'emea'],
+    ['AL AD BA HR GI GR IT MT ME MK PT SM RS SI ES VA', 'southern europe', 'europe', 'emea'],
+    ['BY BG CZ HU PL MD RO RU SK UA', 'eastern europe', 'europe', 'emea'],
+    ['DZ EG LY MA SD TN EH', 'north africa', 'africa', 'emea'],
+    ['BJ BF CV CI GM GH GN GW LR ML MR NE NG SH SN SL TG', 'west africa', 'africa', 'emea'],
+    ['AO CM CF TD CG CD GQ GA ST', 'central africa', 'africa', 'emea'],
+    ['BI KM DJ ER ET TF KE MG MW MU YT MZ RE RW SC SO SS TZ UG ZM ZW', 'east africa', 'africa', 'emea'],
+    ['BW SZ LS NA ZA', 'southern africa', 'africa', 'emea'],
+    ['AU NZ NF CX CC HM', 'australia and new zealand', 'oceania', 'apac'],
+    ['FJ NC PG SB VU', 'melanesia', 'oceania', 'apac'],
+    ['GU KI MH FM NR MP PW', 'micronesia', 'oceania', 'apac'],
+    ['AS CK PF NU PN WS TK TO TV WF', 'polynesia', 'oceania', 'apac'],
+  ];
+  const COUNTRY_REGIONS = new Map();
+  for (const [codes, ...regions] of GEO_GROUPS) for (const code of codes.split(' ')) COUNTRY_REGIONS.set(code, regions);
+  // South Asia usually falls under APAC; Iran is usually grouped with the Middle East instead.
+  for (const code of 'AF BD BT IN MV NP PK LK'.split(' ')) COUNTRY_REGIONS.set(code, ['south asia', 'asia', 'apac']);
+  for (const code of 'BH IR IQ IL JO KW LB OM PS QA SA SY TR AE YE'.split(' ')) {
+    const regions = COUNTRY_REGIONS.get(code) || [];
+    COUNTRY_REGIONS.set(code, [regions[0], 'middle east', 'asia', 'mena', 'emea']);
+  }
+  for (const code of 'DZ EG LY MA SD TN EH'.split(' ')) COUNTRY_REGIONS.set(code, ['north africa', 'africa', 'mena', 'emea']);
+  const REGION_ALIASES = {
+    'south asia': ['Southern Asia', 'South Asia', 'South Asian'],
+    'southeast asia': ['Southeast Asia', 'South East Asia', 'South-Eastern Asia', 'South East Asian', 'Southeast Asian', 'SEA'],
+    'east asia': ['East Asia', 'Eastern Asia', 'East Asian'],
+    'central asia': ['Central Asia', 'Central Asian'],
+    'west asia': ['Western Asia', 'West Asia', 'West Asian'],
+    asia: ['Asia', 'Asian'],
+    apac: ['Asia Pacific', 'Asia-Pacific', 'APAC', 'Asia Pacific (APAC)', 'APAC (Asia Pacific)', 'Asia and Pacific'],
+    'middle east': ['Middle East', 'Middle Eastern'],
+    mena: ['MENA', 'Middle East and North Africa', 'Middle East & North Africa'],
+    emea: ['EMEA', 'Europe Middle East and Africa', 'Europe, Middle East & Africa', 'Europe, Middle East and Africa'],
+    'north america': ['North America', 'Northern America', 'North American', 'NAM'],
+    'central america': ['Central America', 'Central American'],
+    'south america': ['South America', 'South American'],
+    'latin america': ['Latin America', 'LATAM', 'Latin America and the Caribbean', 'Latin America & Caribbean', 'LAC'],
+    americas: ['Americas', 'North and South America', 'North & South America'],
+    caribbean: ['Caribbean', 'The Caribbean'],
+    europe: ['Europe', 'European'],
+    'northern europe': ['Northern Europe', 'North Europe'],
+    'southern europe': ['Southern Europe', 'South Europe'],
+    'eastern europe': ['Eastern Europe', 'East Europe'],
+    'western europe': ['Western Europe', 'West Europe'],
+    africa: ['Africa', 'African'],
+    'north africa': ['Northern Africa', 'North Africa'],
+    'east africa': ['Eastern Africa', 'East Africa'],
+    'west africa': ['Western Africa', 'West Africa'],
+    'central africa': ['Central Africa', 'Middle Africa'],
+    'southern africa': ['Southern Africa'],
+    oceania: ['Oceania', 'Oceania and Pacific'],
+    'australia and new zealand': ['Australia and New Zealand', 'Australia & New Zealand', 'ANZ', 'Australasia'],
+    melanesia: ['Melanesia'], micronesia: ['Micronesia'], polynesia: ['Polynesia'],
+  };
+  const REGION_NAMES = new Map();
+  for (const [key, names] of Object.entries(REGION_ALIASES)) {
+    for (const name of [key, ...names]) REGION_NAMES.set(semanticText(name), key);
+  }
+  function canonicalRegion(value) {
+    const text = semanticText(value);
+    const exact = REGION_NAMES.get(text);
+    if (exact) return exact;
+    // Qualifiers such as "APAC (South Asia)" select a known subregion, but never silently
+    // match exclusions or unrelated categories that happen to contain a region name.
+    const chunks = String(value || '').split(/\s*[()–—]\s*|\s+-\s+/).map(semanticText).filter(Boolean);
+    const keys = chunks.map((chunk) => REGION_NAMES.get(chunk));
+    if (keys.length === 2 && keys.every(Boolean)) {
+      if (regionParents(keys[0]).includes(keys[1])) return keys[0];
+      if (regionParents(keys[1]).includes(keys[0])) return keys[1];
+      if (keys.includes('apac') && keys.includes('south asia')) return 'south asia';
+    }
+    return null;
+  }
+  function regionParents(region) {
+    const groups = GEO_GROUPS.filter((group) => group[1] === region);
+    if (region === 'south asia') return ['asia']; // Some countries are grouped differently by employers.
+    if (groups.length) return groups[0].slice(2);
+    if (region === 'middle east') return ['asia', 'mena', 'emea'];
+    if (region === 'latin america') return ['americas'];
+    return [];
+  }
+  const COUNTRY_NAME_ALIASES = {
+    usa: 'US', us: 'US', 'u s': 'US', 'u s a': 'US', 'united states of america': 'US', america: 'US',
+    uk: 'GB', gbr: 'GB', 'u k': 'GB', 'great britain': 'GB', britain: 'GB', england: 'GB', scotland: 'GB', wales: 'GB',
+    ind: 'IN', bharat: 'IN', uae: 'AE', 'united arab emirates': 'AE', 'republic of korea': 'KR', 'korea republic of': 'KR',
+    'viet nam': 'VN', 'russian federation': 'RU', 'czech republic': 'CZ', 'islamic republic of iran': 'IR',
+    'united republic of tanzania': 'TZ', 'the philippines': 'PH', 'sri lanka': 'LK', 'hong kong sar': 'HK',
+    'taiwan province of china': 'TW', 'people s republic of china': 'CN', 'republic of china': 'TW',
+    can: 'CA', aus: 'AU', pak: 'PK', bgd: 'BD', chn: 'CN', jpn: 'JP', kor: 'KR', sgp: 'SG', npl: 'NP',
+  };
+  let countryNames;
+  function countryCode(value) {
+    const text = semanticText(value);
+    if (!text) return null;
+    if (COUNTRY_REGIONS.has(text.toUpperCase())) return text.toUpperCase();
+    if (Object.hasOwn(COUNTRY_NAME_ALIASES, text)) return COUNTRY_NAME_ALIASES[text];
+    if (!countryNames) {
+      countryNames = new Map();
+      const names = new Intl.DisplayNames(['en'], { type: 'region', fallback: 'none' });
+      for (const code of COUNTRY_REGIONS.keys()) {
+        const name = names.of(code);
+        if (name) countryNames.set(semanticText(name), code);
+      }
+    }
+    if (countryNames.has(text)) return countryNames.get(text);
+    const phone = String(value || '').match(/^(.*?)\s*\(?\+\d{1,4}\)?\s*$/);
+    if (phone && phone[1].trim()) return countryCode(phone[1]);
+    const coded = String(value || '').match(/^(.*?)\s*\(([A-Za-z]{2,3})\)\s*$/);
+    if (coded) {
+      const base = countryCode(coded[1]);
+      if (base && base === countryCode(coded[2])) return base;
+    }
+    return null;
+  }
+  function regionPath(value) {
+    const code = countryCode(value);
+    if (code) return COUNTRY_REGIONS.get(code) || [];
+    const region = canonicalRegion(value);
+    return region ? [region, ...regionParents(region)] : [];
+  }
+  function regionSearchTerms(value) {
+    const path = regionPath(value);
+    return [...new Set([String(value || ''), ...path, ...path.flatMap((region) => REGION_ALIASES[region] || [])])].filter(Boolean);
+  }
+  function hasGeographicOptions(options) {
+    return (options || []).some((o) => !!(canonicalRegion(o.text) || countryCode(o.text)));
+  }
+
+  /** Exact country first, then the most specific applicable geographic category. */
+  function chooseRegionOption(opts, desired) {
+    const code = countryCode(desired);
+    if (code) {
+      const exact = opts.find((o) => countryCode(o.raw || o.t) === code || (!o.t && countryCode(o.v) === code));
+      if (exact) return exact.i;
+    }
+    for (const region of regionPath(desired)) {
+      const match = opts.find((o) => !/\b(asian|african|european|american|middle eastern)$/.test(semanticText(o.t)) && canonicalRegion(o.raw || o.t || o.v) === region);
+      if (match) return match.i;
+    }
+    const exact = opts.find((o) => semanticText(o.t || o.v) === semanticText(desired));
+    return exact ? exact.i : -1;
+  }
+
+  const GENDER_NAMES = new Map();
+  for (const [identity, names] of Object.entries({
+    male: ['male', 'man', 'men', 'm', 'male man', 'man male', 'male m', 'm male'],
+    female: ['female', 'woman', 'women', 'f', 'female woman', 'woman female', 'female f', 'f female'],
+    nonbinary: ['nonbinary', 'non binary', 'non binary gender', 'nonbinary gender'],
+    transgenderMale: ['transgender male', 'trans man', 'transgender man', 'trans male'],
+    transgenderFemale: ['transgender female', 'trans woman', 'transgender woman', 'trans female'],
+    cisgenderMale: ['cisgender male', 'cis man', 'cisgender man', 'cis male'],
+    cisgenderFemale: ['cisgender female', 'cis woman', 'cisgender woman', 'cis female'],
+    genderqueer: ['genderqueer', 'gender queer'],
+    agender: ['agender', 'a gender'],
+    genderfluid: ['genderfluid', 'gender fluid'],
+  })) for (const name of names) GENDER_NAMES.set(name, identity);
+  function genderIdentity(value) {
+    const text = semanticText(value).replace(/^(?:i identify as|i am|im) (?:an? )?|^an? /, '');
+    return GENDER_NAMES.get(text) || null;
+  }
+  function genderCandidates(value) {
+    const identity = genderIdentity(value);
+    if (!identity) return [value];
+    return [value, ...[...GENDER_NAMES].filter(([, id]) => id === identity).map(([name]) => name)];
+  }
+  function chooseIdentityOption(opts, desired, key) {
+    const d = semanticText(desired);
+    const exact = opts.find((o) => semanticText(o.t || o.v) === d);
+    if (exact) return exact.i;
+    if (key === 'gender' || key === 'sexAtBirth' || key === 'legalSex') {
+      const identity = genderIdentity(desired);
+      if (!identity) return -1;
+      const same = opts.find((o) => genderIdentity(o.t || o.v) === identity);
+      if (same) return same.i;
+      // An explicitly stated trans/cis man or woman can choose the corresponding broader gender.
+      // A broad gender must never select a trans or cis-specific option.
+      if (key === 'gender' && /^(transgender|cisgender)(Male|Female)$/.test(identity)) {
+        const broad = identity.endsWith('Female') ? 'female' : 'male';
+        const match = opts.find((o) => genderIdentity(o.t || o.v) === broad);
+        if (match) return match.i;
+      }
+    }
+    if (key === 'race') {
+      const region = canonicalRegion(desired);
+      if (region && ['south asia', 'east asia', 'southeast asia', 'central asia'].includes(region)) {
+        const same = opts.find((o) => canonicalRegion(o.raw || o.t || o.v) === region);
+        if (same) return same.i;
+        const broad = opts.find((o) => semanticText(o.t || o.v) === 'asian');
+        if (broad) return broad.i;
+      }
+    }
+    return -1;
   }
 
   function words(s) {
@@ -648,9 +904,9 @@
   }
 
   /** options: [{ text, value }]. Returns the best index or -1. */
-  function chooseOption(options, desired) {
+  function chooseOption(options, desired, key) {
     if (desired === undefined || desired === null || String(desired).trim() === '') return -1;
-    const opts = options.map((o, i) => ({ i, t: norm(o.text), v: norm(o.value) })).filter((o) => (o.t || o.v) && !PLACEHOLDER.test(o.t));
+    const opts = options.map((o, i) => ({ i, t: norm(o.text), v: norm(o.value), raw: o.text })).filter((o) => (o.t || o.v) && !PLACEHOLDER.test(o.t));
     if (!opts.length) return -1;
     const d = norm(desired);
 
@@ -666,6 +922,11 @@
       const m = opts.find((o) => NO.test(o.t)) || opts.find((o) => /^(no|false|0)$/.test(o.v));
       return m ? m.i : -1;
     }
+
+    if (['region', 'country', 'preferredRegion', 'originRegion', 'regionQuestion'].includes(key)) {
+      return chooseRegionOption(opts, desired);
+    }
+    if (['gender', 'sexAtBirth', 'legalSex', 'race', 'identityQuestion'].includes(key)) return chooseIdentityOption(opts, desired, key);
 
     const targets = aliases(d);
     for (const t of targets) {
@@ -708,6 +969,50 @@
     return score > 0.5 ? best : -1; // half the words is not enough: "Jersey City" is not "Jersey"
   }
 
+  /** Well-understood question variants can reuse earlier answers without guessing at fuzzy wording. */
+  function savedIntent(label, key) {
+    const q = semanticText(label);
+    const identity = identityKey(label);
+    if (identity || IDENTITY_KEYS.has(key)) {
+      return identity === 'gender' && !/^(are|do|does|did|would|can|have) you\b/.test(q) ? 'gender' : '';
+    }
+    if (key === 'region' || regionFieldKey(label, '', '') === 'region' || /^(current country|country|country of residence|country region of residence|where are you (currently )?based)$/.test(q)) return 'residenceRegion';
+    if (/^(preferred (geographic )?region|region preference|which region (do you|would you) prefer( to work in)?)$/.test(q)) return 'preferredRegion';
+    if (/^(are you (willing|available|able) to|can you|do you have availability to) work (on )?weekends?$/.test(q)) return 'weekendAvailability';
+    return '';
+  }
+
+  function consistentSavedAnswer(answers, intent) {
+    const values = answers.map((a) => String(a.answer || '').trim()).filter(Boolean);
+    if (!values.length) return null;
+    if (values.every((v) => semanticText(v) === semanticText(values[0]))) return values[0];
+    if (intent === 'residenceRegion' || intent === 'preferredRegion') {
+      return values.find((candidate) => values.every((v) => {
+        const code = countryCode(v);
+        return code ? countryCode(candidate) === code : !!canonicalRegion(v) && regionPath(candidate).includes(canonicalRegion(v));
+      })) || null;
+    }
+    if (intent === 'gender') {
+      const first = genderIdentity(values[0]);
+      if (first && values.every((v) => genderIdentity(v) === first)) return values[0];
+    }
+    return null;
+  }
+
+  /** Rank contextual memory for the model, keeping demographic answers on the device. */
+  function relevantSavedAnswers(answers, labels, ctx, limit = 8, includeManual = false) {
+    const company = norm((ctx && ctx.company) || '').replace(/[^a-z0-9]/g, '');
+    const questions = (labels || []).filter(Boolean);
+    const scores = (answers || [])
+      .filter((a) => a && a.question && a.answer && !isIdentityField(a.profileKey, a.question))
+      .filter((a) => a.scope !== 'company' || (company && norm(a.company).replace(/[^a-z0-9]/g, '') === company))
+      .map((a) => ({ answer: a, score: Math.max(0, ...questions.map((q) => {
+        const intent = savedIntent(q);
+        return semanticText(q) === semanticText(a.question) || (intent && intent === savedIntent(a.question)) ? 1 : overlap(q, a.question);
+      })) }));
+    return scores.filter((a) => a.score > 0.15 || (includeManual && a.answer.source !== 'remembered')).sort((a, b) => b.score - a.score).slice(0, limit).map((a) => a.answer);
+  }
+
   /**
    * Saved/remembered answers: [{ question, answer, scope?: 'any'|'company', company?, source?, uses?, updatedAt? }].
    * `ctx.company` is the current employer key (see JC.memory.context); company-scoped answers
@@ -717,16 +1022,30 @@
     if (!label || !Array.isArray(answers)) return null;
     const l = norm(label);
     const company = norm((ctx && ctx.company) || '');
+    const key = (ctx && ctx.profileKey) || (classifyField({ label }) || {}).key;
+    const privateQuestion = isIdentityField(key, label);
+    const intent = savedIntent(label, key);
+    const candidates = answers.filter((a) => a && a.question && a.answer && (a.scope !== 'company' || (company && norm(a.company) === company)))
+      .filter((a) => privateQuestion ? a.source !== 'remembered' && !!identityKey(a.question) : !identityKey(a.question));
+    const ordered = candidates.slice().sort((a, b) => Number(a.source === 'remembered') - Number(b.source === 'remembered') || Number(b.scope === 'company') - Number(a.scope === 'company'));
+    const exact = ordered.find((a) => semanticText(a.question) === semanticText(l) || (!privateQuestion && words(l).join(' ') === words(a.question).join(' ')));
+    if (exact) return exact.answer;
+    if (intent) {
+      const related = ordered.filter((a) => savedIntent(a.question) === intent);
+      const match = consistentSavedAnswer(related, intent);
+      if (match) return match;
+      if (related.length) return null; // conflicting earlier answers need a fresh answer
+    }
+    if (privateQuestion) return null;
     let best = null;
     let score = 0;
-    for (const a of answers) {
-      if (!a || !a.question) continue;
-      if (a.scope === 'company' && (!company || norm(a.company) !== company)) continue;
+    for (const a of ordered) {
       const q = norm(a.question);
-      if (q && words(l).join(' ') === words(q).join(' ')) return a.answer;
       // Remembered answers need a near-identical question: "authorized to work in Singapore" must not
       // answer "authorized to work in the United States". Answers the user typed in are matched loosely.
       if (a.source === 'remembered') continue;
+      // Choice and factual questions must not inherit a loosely similar yes/no or location answer.
+      if (key || /^(yes|no|true|false)\b/i.test(String(a.answer).trim()) || savedIntent(a.question)) continue;
       if (q && (l === q || (q.length > 12 && l.includes(q)))) return a.answer;
       const s = overlap(l, q);
       if (s > score) {
@@ -740,7 +1059,7 @@
   // ------------------------------------------------------------ answer memory
   // Profile keys whose answers must never be remembered from a form (they live in the profile
   // already, are sensitive, or go stale).
-  const NEVER_REMEMBER = new Set(['consent', 'resume', 'coverLetter', 'transgender', 'gender', 'race', 'hispanicLatino', 'veteran', 'disability', 'sexualOrientation', 'desiredPay', 'currentPay', 'desiredSalary', 'desiredHourlyRate']);
+  const NEVER_REMEMBER = new Set(['consent', 'resume', 'coverLetter', ...IDENTITY_KEYS, 'desiredPay', 'currentPay', 'desiredSalary', 'desiredHourlyRate']);
 
   /** Values that look like personal identifiers or secrets: never stored. */
   function looksSensitive(v) {
@@ -758,6 +1077,7 @@
     const q = norm(question);
     const c = norm(company);
     if (/\bwhy (do you want to|are you interested in|would you like to|this|us|here|join|work (at|for|with))\b|\b(join|joining|working at|work at|work for) (us|our|the team|this company)\b|\bwhat (excites|interests|attracts) you\b|\babout (us|our (company|mission|product))\b/.test(q)) return true;
+    if (/\bregion\b/.test(q) && /\b(apply|applying|this role|this job|this office)\b/.test(q)) return true;
     if (c && c.length >= 3 && (q.includes(c) || norm(answer).includes(c))) return true;
     return false;
   }
@@ -776,7 +1096,7 @@
     for (const it of items || []) {
       const question = String(it.question || '').replace(/\s*[*✱]\s*$/, '').trim();
       const answer = String(it.answer == null ? '' : it.answer).trim();
-      if (!question || !answer || question.length > 400 || answer.length > 4000 || looksSensitive(answer)) continue;
+      if (!question || !answer || question.length > 400 || answer.length > 4000 || looksSensitive(answer) || isIdentityField(it.profileKey, question) || NEVER_REMEMBER.has(it.profileKey)) continue;
       const scope = isCompanySpecific(question, answer, company) ? 'company' : 'any';
       const nq = norm(question);
       if (list.some((a) => a && a.source !== 'remembered' && norm(a.question) === nq)) continue; // the user's own answer wins
@@ -838,7 +1158,7 @@
     }
   }
 
-  JC.rules = { yearsAnswer, yearsDetail, mergedMonths, parseLanguages, levelCandidates, degreeCandidates, formerEmployerOf, formerEmployerAnswer, choosePhoneCode, dialCode, evidenceAnswer, experienceTerms, chooseResumeSource, sameValue, timeZoneCandidates, classifyField, valueForKey, chooseOption, matchSavedAnswer, mergeAnswers, isCompanySpecific, looksSensitive, NEVER_REMEMBER, humanize, norm, payPeriod, amounts, parseAmount, toNumberValue, emptyReason, LONG_LABEL };
+  JC.rules = { yearsAnswer, yearsDetail, mergedMonths, parseLanguages, levelCandidates, degreeCandidates, formerEmployerOf, formerEmployerAnswer, choosePhoneCode, dialCode, evidenceAnswer, experienceTerms, chooseResumeSource, sameValue, timeZoneCandidates, classifyField, valueForKey, chooseOption, matchSavedAnswer, relevantSavedAnswers, mergeAnswers, isCompanySpecific, looksSensitive, NEVER_REMEMBER, humanize, norm, payPeriod, amounts, parseAmount, toNumberValue, emptyReason, LONG_LABEL, identityKey, isIdentityField, regionPath, canonicalRegion, regionSearchTerms, hasGeographicOptions, genderCandidates, countryCode };
 
   if (typeof module !== 'undefined' && module.exports) module.exports = JC;
 })(typeof globalThis !== 'undefined' ? globalThis : self);

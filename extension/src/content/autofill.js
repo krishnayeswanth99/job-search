@@ -87,21 +87,29 @@
   // "How did you hear about us?" lists often only have categories: if the source itself (e.g.
   // LinkedIn) isn't an option, these are tried in order.
   const HEAR_FALLBACKS = ['Job Board', 'Online Job Board', 'Job Posting', 'Job Site', 'Internet', 'Online', 'Social Media', 'Website', 'Company Website', 'Other'];
-  const choices = (key, value) =>
-    key === 'howDidYouHear'
-      ? [value].concat(HEAR_FALLBACKS)
-      : key === 'timeZone'
-        ? R.timeZoneCandidates(value, new Date().getTimezoneOffset())
-        : key === 'degree'
-          ? R.degreeCandidates(value)
-          : [value];
+  function choices(key, value) {
+    if (key === 'howDidYouHear') return [value].concat(HEAR_FALLBACKS);
+    if (key === 'timeZone') return R.timeZoneCandidates(value, new Date().getTimezoneOffset());
+    if (key === 'degree') return R.degreeCandidates(value);
+    if (['region', 'preferredRegion', 'country', 'originRegion'].includes(key)) return R.regionSearchTerms(value);
+    if (key === 'gender') return R.genderCandidates(value);
+    return [value];
+  }
   let overrideSource = null; // 'ai' when the on-device AI's answers are filled
   let userCountry = ''; // set per autofill run: picks between countries sharing a dialing code
+  let userState = '';
   function chooseFrom(opts, desiredList, key) {
     if (key === 'phoneCountryCode') return R.choosePhoneCode(opts, desiredList[0], userCountry);
-    for (const d of desiredList) {
-      const i = R.chooseOption(opts, d);
+    if (key === 'location' && userCountry && opts.some((o) => R.canonicalRegion(o.text))) return R.chooseOption(opts, userCountry, 'region');
+    // Semantic aliases can search a picker, but the original value decides which option is valid.
+    const semanticChoice = ['region', 'country', 'preferredRegion', 'originRegion', 'regionQuestion', 'gender'].includes(key);
+    for (const d of semanticChoice ? desiredList.slice(0, 1) : desiredList) {
+      const i = R.chooseOption(opts, d, key);
       if (i >= 0) return i;
+    }
+    // Some address forms simply call the state/province control "Region".
+    if (key === 'region' && userState && !R.hasGeographicOptions(opts) && desiredList[0] === userCountry) {
+      return opts.findIndex((o) => R.sameValue('state', o.text, userState) || R.sameValue('state', o.value, userState));
     }
     return -1;
   }
@@ -116,7 +124,7 @@
   }
 
   function fillGroup(f, desired) {
-    const i = f.key === 'resumeSource' ? R.chooseResumeSource(f.options) : f.key === 'phoneCountryCode' ? R.choosePhoneCode(f.options, desired, userCountry) : R.chooseOption(f.options, desired);
+    const i = f.key === 'resumeSource' ? R.chooseResumeSource(f.options) : chooseFrom(f.options, choices(f.key, desired), f.key);
     if (i < 0) return false;
     const target = f.els[i];
     if (f.type === 'radio') setChecked(target, true);
@@ -151,14 +159,27 @@
 
   /** Decide the value for a field: explicit override > saved answer > profile. */
   function resolve(f, profile, overrides, resumeText) {
-    if (overrides) {
+    const identity = R.isIdentityField(f.key, f.label);
+    if (overrides && !(overrideSource === 'ai' && identity)) {
       const o = overrides[f.ref] ?? overrides[f.label] ?? (f.key && overrides[f.key]);
       if (o !== undefined && o !== null && o !== '') return { value: String(o), source: overrideSource || 'override' };
     }
-    const saved = R.matchSavedAnswer(f.label, profile.answers, JC.memory ? JC.memory.context() : null);
-    if (saved) return { value: String(saved), source: 'saved-answer' };
+    const regionText = f.key === 'region' && ['text', 'textarea'].includes(f.type);
+    const v = f.key && !regionText ? R.valueForKey(profile, f.key) : '';
+    const geography = f.key === 'region' || f.key === 'country' || f.key === 'state';
+    // Current, explicitly supplied identity and residence data supersede old answers.
+    if (identity && v && v !== JC.DECLINE) return { value: v, source: 'profile' };
+    const fits = (value) => !f.options || !f.options.length || chooseFrom(f.options, choices(f.key, value), f.key) >= 0;
+    if (geography && v && fits(v)) return { value: v, source: 'profile' };
+    const saved = R.matchSavedAnswer(f.label, profile.answers, { ...(JC.memory ? JC.memory.context() : {}), profileKey: f.key });
+    if (saved && fits(saved)) {
+      const savedCode = R.countryCode(saved);
+      const savedRegion = R.canonicalRegion(saved);
+      const currentCode = R.countryCode((profile.personal || {}).country);
+      const compatible = !geography || !currentCode || ((f.key === 'state' || regionText) && R.sameValue('state', saved, (profile.personal || {}).state)) || (savedCode && savedCode === currentCode) || (savedRegion && R.regionPath((profile.personal || {}).country).includes(savedRegion));
+      if (compatible && (f.key !== 'country' || savedCode || (f.options || []).some((o) => R.canonicalRegion(o.text)))) return { value: String(saved), source: 'saved-answer' };
+    }
     if (f.key) {
-      const v = R.valueForKey(profile, f.key);
       if (v) return { value: v, source: 'profile' };
     }
     // Yes/no "Have you used Python or Java?": Yes when the resume or skills show it.
@@ -187,6 +208,7 @@
   async function autofill(opts) {
     const profile = JC.normalizeProfile(opts.profile);
     userCountry = (profile.personal || {}).country || '';
+    userState = (profile.personal || {}).state || '';
     overrideSource = opts.overrideSource === 'ai' ? 'ai' : null;
     const profileWins = opts.profileWins !== false;
     const combos = [];
@@ -261,6 +283,10 @@
             return i >= 0 && (f.els ? !(f.els[i] && f.els[i].checked) : f.el.selectedIndex !== i);
           })();
         if (f.hasValue && !opts.overwrite && !sourceNotUpload) {
+          if ((R.isIdentityField(f.key, f.label) || ['region', 'country', 'state'].includes(f.key)) && wasTouched(f)) {
+            skipped.push(Object.assign(d, { reason: 'your existing answer is kept' }));
+            continue;
+          }
           // Profile fields: if the site (usually its resume parser) put in something that means
           // something different, the profile value replaces it. Answers to other questions are kept.
           r = profileWins && f.key && !f.combobox ? resolve(f, profile, opts.overrides, opts.resumeText) : null;
@@ -309,8 +335,9 @@
           }
         }
         if (ok) {
-          filled.push(Object.assign(d, { source: r.source, profileKey: f.key, value: r.value }));
-          if (r.source === 'profile' && !CONSTANT_KEYS.has(f.key)) review.push(reviewItem(f, d));
+          const chosen = (f.type === 'select' || (f.els && f.els.length > 1)) ? currentValue(f) : undefined;
+          filled.push(Object.assign(d, { source: r.source, profileKey: f.key, value: r.value, chosen }));
+          if (r.source === 'profile' && !CONSTANT_KEYS.has(f.key) && !R.isIdentityField(f.key, f.label)) review.push(reviewItem(f, d));
           if (r.source === 'profile' && !f.combobox) guardList.push({ f, value: r.value });
         } else needsInput.push(Object.assign(d, { reason: 'no option matched', suggested: r.value }));
       } catch (e) {
@@ -388,7 +415,7 @@
       // Every other answer put in (from the resume, saved answers, the AI, dropdown choices,
       // work-history blocks): the on-device AI checks each against your data and flags doubtful ones.
       verify: filled
-        .filter((f) => f.selector && f.type !== 'file' && !CONSTANT_KEYS.has(f.profileKey) && !EEO_KEYS.has(f.profileKey))
+        .filter((f) => f.selector && f.type !== 'file' && !CONSTANT_KEYS.has(f.profileKey) && f.profileKey !== 'consent' && !R.isIdentityField(f.profileKey, f.label))
         // Work history / schools / languages are copied from your own lists: nothing to double-check.
         .filter((f) => !/^(work experience|education|language|skills)$/.test(f.profileKey || ''))
         .filter((f) => f.source !== 'profile' || f.chosen || (f.options && f.options.length))
@@ -399,8 +426,7 @@
   }
 
   // Keys whose value doesn't come from the applicant's data (nothing for a model to check).
-  const EEO_KEYS = new Set(['transgender', 'gender', 'race', 'hispanicLatino', 'veteran', 'disability', 'sexualOrientation', 'pronouns', 'consent']);
-  const CONSTANT_KEYS = new Set(['resumeSource', 'phoneType', 'timeZone', 'todayDate', 'todayMonth', 'todayDay', 'todayYear', 'howDidYouHear', 'howDidYouHearDetail']);
+  const CONSTANT_KEYS = new Set(['resumeSource', 'phoneType', 'timeZone', 'todayDate', 'todayMonth', 'todayDay', 'todayYear', 'howDidYouHear', 'howDidYouHearDetail', 'region']);
   function reviewItem(f, d) {
     return { ref: d.ref, selector: d.selector, label: d.label, type: d.type, options: d.options, maxLength: d.maxLength, profileKey: f.key, weak: !!(f.learned || f.via === 'attribute') };
   }
@@ -415,6 +441,7 @@
     const changed = [];
     const flagged = [];
     for (const fx of fixes || []) {
+      if (R.isIdentityField(fx.from, fx.label) || R.isIdentityField(fx.to, fx.label) || fx.from === 'region') continue;
       const el = document.querySelector(`[data-jc-ref="${fx.ref}"]`);
       if (!el || touched.has(el)) continue;
       const sel = `[data-jc-ref="${fx.ref}"]`;
@@ -459,11 +486,11 @@
     if (f.type === 'select') {
       const opts = [...f.el.options].map((o) => ({ value: o.value, text: o.text }));
       const i = chooseFrom(opts, choices(f.key, ours), f.key);
-      return i < 0 || i === f.el.selectedIndex; // no matching option: nothing better to put there
+      return i < 0 ? !R.isIdentityField(f.key, f.label) && f.key !== 'region' : i === f.el.selectedIndex;
     }
     if (f.els && f.els.length > 1) {
-      const i = R.chooseOption(f.options, ours);
-      return i < 0 || !!(f.els[i] && f.els[i].checked);
+      const i = chooseFrom(f.options, choices(f.key, ours), f.key);
+      return i < 0 ? !R.isIdentityField(f.key, f.label) && f.key !== 'region' : !!(f.els[i] && f.els[i].checked);
     }
     if (f.type === 'checkbox') return true;
     if (/^today(Month|Day)$/.test(f.key || '')) return String(site).replace(/^0+/, '') === String(ours).replace(/^0+/, '');
@@ -490,6 +517,9 @@
 
   // Fields the user has typed in, picked or pasted into: never touched again by the guard.
   const touched = new WeakSet();
+  function wasTouched(f) {
+    return touched.has(f.el) || (f.els || []).some((el) => touched.has(el));
+  }
   if (typeof document !== 'undefined') {
     for (const type of ['keydown', 'paste', 'mousedown', 'input', 'change']) {
       document.addEventListener(
@@ -518,7 +548,7 @@
       if (Date.now() > end) return clearInterval(guardTimer);
       let fresh = null;
       for (const it of items) {
-        if (touched.has(it.el) || unguard.has(it.el)) continue;
+        if (wasTouched(it.f) || unguard.has(it.el)) continue;
         if (regard.has(it.el)) it.value = regard.get(it.el);
         if (!it.el.isConnected) {
           // The site re-rendered the section: find the same question again.
@@ -631,7 +661,11 @@
     }
     if (i < 0) i = chooseFrom(texts(), desiredList, key);
     if (i < 0 && canSearch()) {
-      for (const d of desiredList.slice(1, 3)) {
+      // Search geographic categories and gender synonyms when a picker shows only filtered results.
+      const semanticChoice = ['region', 'country', 'preferredRegion', 'originRegion', 'gender'].includes(key);
+      const searchTerms = desiredList.slice(1, semanticChoice ? 7 : 3);
+      if (key === 'region' && userState && desiredList[0] === userCountry) searchTerms.push(userState);
+      for (const d of searchTerms) {
         typeInto(search, String(d).slice(0, 40));
         await sleep(600);
         opts = collect();
@@ -775,7 +809,10 @@
       }
     }
     if (!el) return { ok: false, error: 'field not found in this frame' };
-    if (el.tagName === 'SELECT') return { ok: fillSelect(el, value) };
+    if (el.tagName === 'SELECT') {
+      const f = JC.fields.scan().find((field) => field.el === el);
+      return { ok: fillSelect(el, value, f && f.key) };
+    }
     if (el.type === 'checkbox' || el.type === 'radio') {
       setChecked(el, check === undefined ? true : !!check);
       return { ok: true };
@@ -784,5 +821,5 @@
     return { ok: true };
   }
 
-  JC.autofill = { autofill, fillOne, attachFile, setValue, setText, fillSelect, fillCombobox, applyReview };
+  JC.autofill = { autofill, fillOne, attachFile, setValue, setText, fillSelect, fillCombobox, applyReview, wasTouched };
 })(typeof globalThis !== 'undefined' ? globalThis : self);

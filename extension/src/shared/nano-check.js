@@ -11,7 +11,7 @@
 
   // Sections the model may see. EEO answers, saved answers and pay are left out.
   const SECTIONS = ['personal', 'links', 'work', 'education', 'authorization'];
-  const NEVER = new Set(['desiredSalary', 'desiredHourlyRate', 'salaryCurrency', 'skills']);
+  const NEVER = new Set(['desiredSalary', 'desiredHourlyRate', 'salaryCurrency', 'skills', 'pronouns']);
 
   /** The applicant's data the model sees: [{ key, label, value }], non-empty fields only. */
   function bio(profile) {
@@ -31,7 +31,7 @@
 
   /** Field descriptions for the prompt: [{ id, ref, label, type, options, maxLength, key }]. */
   function items(review) {
-    return (review || []).slice(0, 15).map((r, i) => ({
+    return (review || []).filter((r) => !JC.rules.isIdentityField(r.profileKey, r.label)).slice(0, 15).map((r, i) => ({
       id: 'f' + (i + 1),
       ref: r.ref,
       frame: r.frame,
@@ -94,7 +94,7 @@
   // doubtful ones are only outlined for the user.
 
   function buildVerifyPrompt({ items, profile, resumeText, job }) {
-    const fields = (items || []).slice(0, 25).map((it, i) => ({
+    const fields = (items || []).filter((it) => !JC.rules.isIdentityField(it.profileKey, it.label)).slice(0, 25).map((it, i) => ({
       id: 'a' + (i + 1),
       selector: it.selector,
       label: String(it.label || '').slice(0, 200),
@@ -117,7 +117,7 @@
       ...(exp.length ? ['Work history: ' + exp.join('; ')] : []),
       ...(edu.length ? ['Education: ' + edu.join('; ')] : []),
       ...(resume ? ['Resume (relevant lines):', resume] : []),
-      ...savedAnswers(profile, fields),
+      ...savedAnswers(profile, fields, job),
       ...(job && job.description && JC.ask && JC.ask.compactJob ? ['', `THE JOB (${[job.title, job.company].filter(Boolean).join(' at ')})`, JC.ask.compactJob(job.description, 1000)] : []),
       '',
       'FILLED ANSWERS',
@@ -129,16 +129,9 @@
   }
 
   /** Earlier answers to questions like these (the user's own words), most similar first. */
-  function savedAnswers(profile, fields) {
-    const words = (s) => new Set(String(s || '').toLowerCase().match(/[a-z]{4,}/g) || []);
-    const qw = words(fields.map((f) => f.label).join(' '));
-    const scored = ((profile && profile.answers) || [])
-      .filter((a) => a && a.question && a.answer)
-      .map((a) => ({ a, s: [...words(a.question)].filter((w) => qw.has(w)).length }))
-      .filter((x) => x.s > 0)
-      .sort((x, y) => y.s - x.s)
-      .slice(0, 6);
-    return scored.length ? ['Answers the applicant gave before:', ...scored.map(({ a }) => `- ${String(a.question).slice(0, 140)} -> ${String(a.answer).slice(0, 200)}`)] : [];
+  function savedAnswers(profile, fields, job) {
+    const saved = JC.rules.relevantSavedAnswers(profile && profile.answers, fields.map((f) => f.label), { company: job && job.company }, 6);
+    return saved.length ? ['Answers the applicant gave before:', ...saved.map((a) => `- ${String(a.question).slice(0, 140)} -> ${String(a.answer).slice(0, 200)}`)] : [];
   }
 
   function verifySchema(fields) {

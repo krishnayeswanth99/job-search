@@ -18,6 +18,7 @@ const extPath = path.resolve(here, '../../extension');
 const fx = (f) => readFileSync(path.join(here, 'fixtures', f), 'utf8');
 
 const ROUTES = {
+  'https://job-boards.greenhouse.io/acme/jobs/region-intelligence': fx('region-intelligence.html'),
   'https://job-boards.greenhouse.io/acme/jobs/123': fx('greenhouse-job.html'),
   'https://job-boards.greenhouse.io/embed/job_app?for=acme&token=123': fx('greenhouse-job.html'),
   'https://jobs.lever.co/acme': fx('lever-list.html'),
@@ -168,6 +169,45 @@ try {
   console.log('Job Copilot e2e');
 
   const gh = await open('https://job-boards.greenhouse.io/acme/jobs/123');
+  await check('region intelligence: geographic, demographic and previous answer choices', async () => {
+    const saved = await ext.evaluate(() => chrome.storage.local.get(['profile', 'settings']));
+    try {
+      await ext.evaluate(async (s) => {
+        const profile = globalThis.JC.normalizeProfile({
+          ...s.profile,
+          personal: { ...s.profile.personal, country: 'India', state: 'Telangana' },
+          eeo: { gender: 'Male' },
+          answers: [
+            { question: 'Region of residence', answer: 'East Asia', source: 'remembered' },
+            { question: 'Region preference', answer: 'East Asia' },
+          ],
+        });
+        await chrome.storage.local.set({ profile, settings: { ...s.settings, aiCheck: false, aiAnswer: false, autoNext: false } });
+      }, saved);
+      const p = await open('https://job-boards.greenhouse.io/acme/jobs/region-intelligence');
+      const result = await bridge(p, () => window.jobCopilot.autofill());
+      assert.equal(result.ok, true, JSON.stringify(result));
+      const values = await p.evaluate(() => ['region', 'continent', 'wrong-region', 'state', 'country', 'preference', 'gender', 'birth-sex', 'ethnicity', 'origin'].map((id) => document.getElementById(id).value));
+      assert.deepEqual(values, ['South Asia', 'Asia', '', 'Telangana', 'India', 'East Asia', 'Man', 'Prefer not to answer', 'Prefer not to answer', 'Prefer not to answer']);
+      assert.equal(await p.textContent('#custom-region'), 'South Asia');
+      assert.equal(await p.locator('input[name="gender_identity"]:checked').inputValue(), 'man');
+      // The user can correct a prefilled value, and that choice survives a second autofill.
+      await p.locator('#region').click();
+      await p.selectOption('#region', 'Asia');
+      assert.equal(await p.inputValue('#region'), 'Asia', 'user selected Asia');
+      await p.locator('#region').press('Escape');
+      await bridge(p, () => window.jobCopilot.autofill());
+      assert.equal(await p.inputValue('#region'), 'Asia', 'second autofill keeps the user selection');
+      await p.click('#next');
+      await p.waitForTimeout(500);
+      const answers = await ext.evaluate(async () => (await chrome.storage.local.get('profile')).profile.answers);
+      assert.ok(answers.some((a) => a.question === 'Region' && a.answer === 'Asia'), JSON.stringify(answers));
+      assert.ok(!answers.some((a) => /gender|ethnicity|sex assigned|region of origin/i.test(a.question)), JSON.stringify(answers));
+      await p.close();
+    } finally {
+      await ext.evaluate((s) => chrome.storage.local.set({ profile: s.profile, settings: s.settings || {} }), saved);
+    }
+  });
   await check('bridge: detect greenhouse application', async () => {
     const d = await bridge(gh, () => window.jobCopilot.detect());
     assert.equal(d.portal, 'greenhouse');

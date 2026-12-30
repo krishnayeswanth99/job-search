@@ -157,6 +157,32 @@
     throw new Error(`${cfg.provider} runs inside Chrome, not over HTTP`);
   }
 
+  /** Z.ai uses HTTP 429 for several different failures, including account access errors. */
+  function zaiFailure(response, status) {
+    const error = response && response.error;
+    const code = String((error && error.code) || '');
+    const reasons = {
+      1113: 'Account has insufficient balance or no applicable package. Check free API access.',
+      1302: 'Request rate limit reached.',
+      1305: 'Service temporarily overloaded.',
+      1308: 'Account usage limit reached.',
+      1309: 'Subscription has expired.',
+      1310: 'Weekly or monthly usage limit reached.',
+      1311: 'Account does not have access to this model.',
+      1313: 'Account request frequency restricted.',
+      1314: 'Enterprise package expired.',
+      1315: 'API key is restricted to a coding package. Check Standard API key access.',
+    };
+    const account = [401, 403].includes(status) || (status === 429 && code && !['1302', '1305'].includes(code));
+    const temporary = !account && [429, 500, 502, 503, 504].includes(status);
+    const reason = reasons[code] || (/^131[6-9]$|^132[01]$/.test(code) ? 'Account usage or spend limit reached.' : '') || (typeof error?.message === 'string' ? error.message.slice(0, 180) : status === 0 ? 'Network request failed.' : 'API request failed.');
+    return { status, code: /^\d+$/.test(code) ? code : '', reason, kind: account ? 'account' : temporary ? 'temporary' : 'other' };
+  }
+
+  function zaiFailureText(failure) {
+    return `${failure.status ? 'HTTP ' + failure.status : 'Network error'}${failure.code ? ' (Z.ai ' + failure.code + ')' : ''}: ${failure.reason}`;
+  }
+
   /** The reply text from a provider's JSON response. */
   function readResponse(cfg, json) {
     cfg = normalizeConfig(cfg);
@@ -235,7 +261,7 @@
         } catch (_) {}
         if (reservation) await usageTracker.record(reservation, json, res.status, res.headers && res.headers.get('retry-after'));
         if (res.ok) return readResponse(cfg, json);
-        last = new Error(`${res.status} from ${new URL(url).host}: ${(json && json.error && (json.error.message || json.error)) || res.statusText}`.slice(0, 300));
+        last = new Error(zai ? zaiFailureText(zaiFailure(json, res.status)) : `${res.status} from ${new URL(url).host}: ${(json && json.error && (json.error.message || json.error)) || res.statusText}`.slice(0, 300));
         if (res.status === 403 && /:11434/.test(url))
           last = new Error('Ollama refused the extension (403). Allow it: run  launchctl setenv OLLAMA_ORIGINS "chrome-extension://*"  then quit and reopen Ollama (see docs/models.md)');
         if (res.status === 401 || res.status === 403 || res.status === 404 || res.status === 429) break; // not a format problem
@@ -246,6 +272,6 @@
     };
   }
 
-  JC.llm = { PROVIDERS, PRESETS, GEMMA_MODELS, GOOGLE_API, ZAI_MODELS, ZAI_API, normalizeConfig, gemmaConfig, zaiConfig, buildRequest, readResponse, completer, problem };
+  JC.llm = { PROVIDERS, PRESETS, GEMMA_MODELS, GOOGLE_API, ZAI_MODELS, ZAI_API, normalizeConfig, gemmaConfig, zaiConfig, buildRequest, readResponse, completer, problem, zaiFailure, zaiFailureText };
   if (typeof module !== 'undefined' && module.exports) module.exports = JC.llm;
 })(typeof globalThis !== 'undefined' ? globalThis : self);

@@ -67,7 +67,7 @@
           problems.push(problem);
           // A provider-wide outage or quota cap will affect subsequent batches too. Leave
           // them pending for the retry/fallback path instead of spending more requests.
-          if (/\b(?:401|403|429|503)\b|rate limit|quota|cap reached|high demand/i.test(problem)) break;
+          if (/\b(?:401|403|429|500|502|503|504)\b|rate limit|quota|cap reached|high demand/i.test(problem)) break;
         }
       }
       if (reply === null) continue;

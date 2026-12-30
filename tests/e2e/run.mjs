@@ -665,7 +665,7 @@ try {
           const questions = prompt.includes('Questions:') ? JSON.parse(prompt.split('Questions:' + String.fromCharCode(10)).at(-1).split('Return only a JSON object matching this schema:')[0].trim()) : [];
           zaiCalls.push({ model: body.model, questions: questions.map(q => q.question), authorized: init.headers.authorization === 'Bearer synthetic-zai-key', format: body.response_format || null });
           zaiActive++; zaiPeak = Math.max(zaiPeak, zaiActive); await new Promise(resolve => setTimeout(resolve, 50)); zaiActive--;
-          if (globalThis.zaiRateLimit) return new Response(JSON.stringify({ error: { message: 'Rate limit reached' } }), { status: 429, headers: { 'Retry-After': '30' } });
+          if (globalThis.zaiRateLimit && body.model === 'glm-4.7-flash') return new Response(JSON.stringify({ error: { code: '1305', message: 'The service may be temporarily overloaded, please try again later' } }), { status: 429, headers: { 'Retry-After': '30' } });
           const content = questions.length ? JSON.stringify({ answers: Object.fromEntries(questions.map(q => [q.id, q.question.includes('Python') ? 'I built a Python forecasting project.' : body.model === 'glm-4.5-flash' ? 'Yes, I can commute.' : 'ASK_ME'])) }) : 'OK';
           return new Response(JSON.stringify({ choices: [{ message: { content }, finish_reason: 'stop' }], usage: { prompt_tokens: 12, completion_tokens: 2, total_tokens: 14 } }), { status: 200 });
         }; 'ready'`);
@@ -723,7 +723,25 @@ try {
       assert.equal(blocked.ok, false);
       assert.match(blocked.error, /paused/);
       assert.equal((await evaluateOffscreen('zaiCalls')).length, 7);
-      await opts.waitForFunction(() => /paused after overload or rate limiting/.test(document.getElementById('zai-usage').textContent));
+      assert.match(limited.error, /1305/);
+      await opts.waitForFunction(() => /1305.*overloaded/.test(document.getElementById('zai-usage').textContent));
+      await opts.close(); opts = null;
+      await panel.close(); panel = null;
+      await page.close(); page = null;
+
+      // A new automatic fill uses the other free Flash model during the preferred model's cooldown.
+      page = await open('https://www.ziprecruiter.com/jobs/v2/test-ai-retry');
+      const alternateTabId = await ext.evaluate(async url => (await chrome.tabs.query({ url }))[0].id, page.url());
+      panel = await context.newPage();
+      await panel.goto(`chrome-extension://${extId}/popup/popup.html?panel=1&tab=${alternateTabId}`);
+      await panel.waitForFunction(() => /glm-4.7-flash.*1305.*glm-4.5-flash available/.test(document.getElementById('zai-status').textContent));
+      await page.click('#oneclick');
+      await page.waitForFunction(() => document.getElementById('s5')?.value === 'Yes, I can commute.' && document.getElementById('s6')?.value === 'I built a Python forecasting project.', null, { timeout: 20000 });
+      await ext.waitForFunction(async tabId => (await chrome.storage.session.get('ai-answer:' + tabId))['ai-answer:' + tabId]?.status === 'done', alternateTabId);
+      const alternateState = await ext.evaluate(async tabId => (await chrome.storage.session.get('ai-answer:' + tabId))['ai-answer:' + tabId], alternateTabId);
+      assert.equal(alternateState.fallback, 'glm-4.5-flash');
+      assert.deepEqual((await evaluateOffscreen('zaiCalls')).slice(7).map(call => call.model), ['glm-4.5-flash']);
+      assert.equal(await page.evaluate(() => window.__submitted), false);
 
     } finally {
       if (evaluateOffscreen) await evaluateOffscreen('globalThis.fetch = retryOriginalFetch; if (retryOriginalNano) Object.defineProperty(globalThis, "LanguageModel", retryOriginalNano); else delete globalThis.LanguageModel; delete globalThis.retryCalls; delete globalThis.zaiRateLimit; delete globalThis.zaiCalls; if (session) { session.destroy(); session = null; } true').catch(() => {});

@@ -147,7 +147,7 @@
           </div>
           <p class="muted small">These two models are currently listed as free. Use an account without a paid balance to avoid charges if pricing changes. Hosted requests send relevant profile and resume text to Z.ai. <a href="https://z.ai/manage-apikey/apikey-list" target="_blank" rel="noopener">API keys</a> · <a href="https://z.ai/manage-apikey/rate-limits" target="_blank" rel="noopener">Account limits</a> · <a href="https://docs.z.ai/guides/overview/pricing#other-pricing" target="_blank" rel="noopener">Pricing</a></p>
           <label class="check"><input id="zai-auto-fallback" type="checkbox" /> Automatically try free Z.ai after technical AI-answer failures</label>
-          <p class="muted small">Requests run one at a time. Usage is tracked locally, with a cooldown after overload or rate limiting.</p>
+          <p class="muted small">Requests run one at a time. Temporary provider failures pause the affected model. Automatic tasks can try the other free Flash model when available.</p>
           <div class="buttons"><button id="zai-test">Test Z.ai</button><span id="zai-test-status" class="muted"></span></div>
           <h3>Z.ai usage in this browser</h3>
           <div id="zai-usage" aria-live="polite"></div>

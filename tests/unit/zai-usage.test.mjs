@@ -40,6 +40,8 @@ test('Z.ai records overload and cooldown per model and recovers abandoned leases
   const one = await f.tracker.reserve(cfg.model);
   await f.tracker.record(one, { error: { code: '1305' } }, 429, '90');
   assert.equal(f.state().failed, 1);
+  assert.match(f.state().lastError, /1305.*overloaded/);
+  assert.equal(f.state().canTryAlternate, true);
   await assert.rejects(f.tracker.reserve(cfg.model), /Try again in 90s/);
   const two = await f.tracker.reserve('glm-4.5-flash');
   await f.tracker.record(two, { usage: { prompt_tokens: 10, total_tokens: 15 } }, 200);
@@ -70,4 +72,20 @@ test('Z.ai completion records each attempt and never retries a rate-limit respon
   assert.equal(await complete('hi'), 'OK');
   assert.equal(f.state().requests, 2);
   assert.equal(f.state().reported, 1);
+});
+
+
+test('Z.ai distinguishes account access errors from temporary overload and retains useful diagnostics', async () => {
+  const f = fixture();
+  const one = await f.tracker.reserve(cfg.model);
+  await f.tracker.record(one, { error: { code: '1113', message: 'Insufficient balance' } }, 429);
+  assert.match(f.state().blocked, /1113.*Check account access/);
+  assert.equal(f.state().canTryAlternate, false);
+  f.advance(30000);
+  assert.equal(f.state().blocked, '');
+  assert.match(f.state().lastError, /1113/);
+  const two = await f.tracker.reserve(cfg.model);
+  await f.tracker.record(two, {}, 200);
+  assert.equal(f.state().lastError, '');
+  assert.equal(f.state().canTryAlternate, false);
 });

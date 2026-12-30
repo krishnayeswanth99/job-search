@@ -630,6 +630,15 @@ async function llmConfig() {
   return self.JC.llm.normalizeConfig(c);
 }
 
+/** An overloaded free model can be replaced once with the other available free model. */
+async function availableZaiAlternate(config) {
+  if (config?.provider !== 'zai') return null;
+  const { zaiUsage } = await chrome.storage.local.get(self.JC.zaiUsage.STORAGE_KEY);
+  if (!self.JC.zaiUsage.snapshot(zaiUsage, config.model).canTryAlternate) return null;
+  const model = self.JC.llm.ZAI_MODELS.find((id) => id !== config.model && !self.JC.zaiUsage.snapshot(zaiUsage, id).blocked);
+  return model ? { ...config, model } : null;
+}
+
 /**
  * Run an AI task (src/shared/ai-tasks.js) on the chosen model. Nano, Ollama, Gemma and Z.ai run
  * in the offscreen page; other HTTP providers run here. Tests can store a canned Nano reply.
@@ -645,7 +654,18 @@ async function runAI(kind, args, selectedConfig, oneOffFree = false) {
   }
   if (['nano', 'ollama', 'gemma', 'zai'].includes(cfg.provider) || args.testReply) {
     await ensureOffscreen();
-    return chrome.runtime.sendMessage({ target: 'offscreen', type: 'jc:ai', kind, args, config: ['ollama', 'gemma', 'zai'].includes(cfg.provider) ? cfg : undefined, oneOffGemma: oneOffFree && cfg.provider === 'gemma', oneOffZai: oneOffFree && cfg.provider === 'zai' });
+    const send = (config, oneOff = false) => chrome.runtime.sendMessage({ target: 'offscreen', type: 'jc:ai', kind, args, config: ['ollama', 'gemma', 'zai'].includes(config.provider) ? config : undefined, oneOffGemma: oneOff && config.provider === 'gemma', oneOffZai: oneOff && config.provider === 'zai' });
+    // Model tests and explicit answer retries always use the requested model. Other Z.ai
+    // tasks can choose the other free model during a temporary service outage.
+    if (cfg.provider === 'zai' && kind !== 'ping' && kind !== 'answer' && !selectedConfig) {
+      const alternate = await availableZaiAlternate(cfg);
+      if (alternate) return send(alternate, true);
+      const response = await send(cfg, oneOffFree);
+      if (response?.ok) return response;
+      const retry = await availableZaiAlternate(cfg);
+      return retry ? send(retry, true) : response;
+    }
+    return send(cfg, oneOffFree);
   }
   try {
     return await self.JC.aiTasks[kind](Object.assign({ batch: 8, small: false }, args), self.JC.llm.completer(cfg));
@@ -834,32 +854,34 @@ async function answerOpen(tabId, { manual = false, needsInput, url, choice = 'se
     let overrides = primary.overrides || {};
     result.askMe = [...(primary.askMe || [])];
     result.problems = [...(primary.problems || [])];
-    // An explicit ASK_ME means the profile does not establish an answer. Only retry technical
-    // failures automatically: try already available Nano, then an enabled free Z.ai fallback.
+    // An explicit ASK_ME means the profile does not establish an answer. Retry only
+    // technical failures and rescan before each attempt in case the applicant filled a field.
     let failed = new Set(primary.failedIds || []);
-    if (!manual && cfg.provider !== 'nano' && failed.size && await nanoReady()) {
-      const retry = questions.filter((q) => failed.has(q.id));
-      result.fallback = 'Gemini Nano';
+    const retryRemaining = async (config, label, oneOff = false) => {
+      const open = await openAnswerFields(tabId, url);
+      const current = new Set(open ? self.JC.ask.autoQuestionsFrom(open.fields).map((q) => q.id) : []);
+      const retry = questions.filter((q) => failed.has(q.id) && current.has(q.id));
+      if (!retry.length) { failed.clear(); return; }
+      result.fallback = [result.fallback, label].filter(Boolean).join(' → ');
       await publish({ status: 'running', fallback: result.fallback, problems: result.problems });
-      const extra = await run(retry, { provider: 'nano' });
+      const extra = await run(retry, config, oneOff);
       overrides = { ...overrides, ...(extra.overrides || {}) };
       result.askMe.push(...(extra.askMe || []));
       result.problems.push(...(extra.problems || []));
       failed = new Set(extra.failedIds || []);
+    };
+    if (!manual && cfg.provider !== 'nano' && failed.size && await nanoReady()) {
+      await retryRemaining({ provider: 'nano' }, 'Gemini Nano');
     }
-    const zai = self.JC.llm.zaiConfig(settings);
-    if (!manual && cfg.provider !== 'zai' && zai && zai.autoFallback === true && failed.size) {
-      const open = await openAnswerFields(tabId, url);
-      const current = new Set(open ? self.JC.ask.autoQuestionsFrom(open.fields).map((q) => q.id) : []);
-      const retry = questions.filter((q) => failed.has(q.id) && current.has(q.id));
-      if (retry.length) {
-        result.fallback = [result.fallback, zai.model].filter(Boolean).join(' → ');
-        await publish({ status: 'running', fallback: result.fallback, problems: result.problems });
-        const extra = await run(retry, zai, true);
-        overrides = { ...overrides, ...(extra.overrides || {}) };
-        result.askMe.push(...(extra.askMe || []));
-        result.problems.push(...(extra.problems || []));
+    if (!manual && failed.size) {
+      let triedZai = cfg.provider === 'zai' ? cfg : null;
+      const zai = self.JC.llm.zaiConfig(settings);
+      if (!triedZai && zai?.autoFallback === true) {
+        triedZai = zai;
+        await retryRemaining(zai, zai.model, true);
       }
+      const alternate = failed.size && await availableZaiAlternate(triedZai);
+      if (alternate) await retryRemaining(alternate, alternate.model, true);
     }
     result.drafted = Object.keys(overrides).length;
     const beforeFill = await openAnswerFields(tabId, url);

@@ -167,8 +167,11 @@ async function renderHostedStatus() {
   if (zai) {
     const usage = stored[JC.zaiUsage.STORAGE_KEY];
     const state = JC.zaiUsage.snapshot(usage, zai.model);
-    const total = JC.llm.ZAI_MODELS.reduce((sum, model) => sum + JC.zaiUsage.snapshot(usage, model).requests, 0);
-    $('zai-status').textContent = `Free Z.ai · ${total.toLocaleString()} requests today (UTC)${state.active ? ' · one request running' : ''}${state.blocked ? ' · ' + state.blocked : ''}`;
+    const models = JC.llm.ZAI_MODELS.map((model) => ({ model, ...JC.zaiUsage.snapshot(usage, model) }));
+    const total = models.reduce((sum, model) => sum + model.requests, 0);
+    const failed = models.reduce((sum, model) => sum + model.failed, 0);
+    const alternative = state.canTryAlternate && models.find((model) => model.model !== zai.model && !model.blocked);
+    $('zai-status').textContent = `Free Z.ai · ${total.toLocaleString()} attempts today (UTC)${failed ? ` · ${failed} failed` : ''}${state.active ? ' · one request running' : ''}${state.blocked ? ` · ${zai.model}: ${state.blocked}` : ''}${alternative ? ` ${alternative.model} available to retry.` : ''}`;
   }
 }
 renderHostedStatus();

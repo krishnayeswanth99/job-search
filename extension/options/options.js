@@ -425,7 +425,7 @@ async function renderZaiUsage() {
       el('strong', {}, model),
       el('p', { class: 'small' }, `${state.requests.toLocaleString()} requests today (UTC) · ${state.failed} HTTP/network failures`),
       el('p', { class: 'muted small' }, `${state.inputTokens.toLocaleString()} reported input tokens · ${state.outputTokens.toLocaleString()} reported output tokens${state.reported < state.requests ? ` · ${state.requests - state.reported} without token counts` : ''}`),
-      state.blocked ? el('p', { class: 'warn-text small' }, state.blocked) : null);
+      state.blocked ? el('p', { class: 'warn-text small' }, state.blocked) : state.lastError ? el('p', { class: 'muted small' }, `Last failure: ${state.lastError}`) : null);
   }));
 }
 

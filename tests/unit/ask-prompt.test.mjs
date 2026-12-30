@@ -93,3 +93,12 @@ test('prior sensitive answers stay local and previous employer answers stay scop
   assert.match(prompt, /RELEVANT_ANSWER/);
   assert.doesNotMatch(prompt, /PRIVATE_GENDER|OTHER_EMPLOYER_ANSWER/);
 });
+
+test('generic choice wording does not expose demographic options to an AI model', () => {
+  const qs = JC.ask.questionsFrom([
+    { ref: 'one', label: 'Which of the following best describes you?', type: 'select', required: true, options: ['Straight', 'Gay or Lesbian', 'Bisexual'] },
+    { ref: 'two', label: 'Which category best describes your background?', type: 'radio', required: true, options: ['Asian', 'White', 'Black or African American'] },
+    { ref: 'three', label: 'Which work arrangement do you prefer?', type: 'select', required: true, options: ['Remote', 'Hybrid'] },
+  ]);
+  assert.deepEqual([...qs.map((q) => q.id)], ['three']);
+});

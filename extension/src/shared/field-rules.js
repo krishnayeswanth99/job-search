@@ -191,15 +191,25 @@
   /** Keep identity questions distinct from location and ordinary profile fields. */
   function identityKey(label) {
     const q = norm(label);
-    if (/^(do you|are you|would you|have you)\b.*\b(men|women|male|female|non[- ]?binary)\b/.test(q) && !/\b(gender|sex)\b/.test(q)) return 'identityQuestion';
+    const predicate = /^(?:are|do|did|does|would|can|have|were|is) (?:you|your)\b/.test(q);
+    const categorical = /\b(which|what|following|select|choose)\b/.test(q);
+    const orientation = /\b(sexual orientations?|sexuality|sexual preference|sexually identify)\b/.test(q);
+    const race = /\b(races?|racial|ethnicit(y|ies)|ethnic|ancestry|heritage)\b/.test(q);
+    const hispanic = /\b(hispanic|latin[oax]|latine)\b/.test(q);
+    const gender = /\b(gender|sex)\b/.test(q);
+    if (orientation && (race || gender || /\btransgender\b/.test(q))) return 'identityQuestion';
+    if (orientation) return predicate && !categorical ? 'identityQuestion' : 'sexualOrientation';
+    if (/\b(lgbtq?\+?|lgbtiq?\+?)\b/.test(q)) return 'identityQuestion';
+    if (predicate && hispanic && !/\b(not hispanic|non[- ]hispanic)\b/.test(q)) return 'hispanicLatino';
+    if (race) return predicate && !categorical ? 'identityQuestion' : 'race';
+    if (hispanic) return 'hispanicLatino';
+    if (predicate && /\b(gay|lesbian|bisexual|heterosexual|homosexual|asexual|pansexual|straight)\b/.test(q)) return 'identityQuestion';
+    if (predicate && /\b(men|women|male|female|non[- ]?binary)\b/.test(q) && !gender) return 'identityQuestion';
     if (/\b(gender identity.*(matches|differs|same as)|gender.*sex assigned at birth|cisgender)\b/.test(q)) return 'identityQuestion';
     if (/\b((sex|gender) (?:were you |was )?assigned at birth|birth sex|biological sex|sex at birth)\b/.test(q)) return 'sexAtBirth';
     if (/\b(legal (sex|gender)|(sex|gender) (on|(?:as )?listed on) (your )?(passport|id|legal documents))\b/.test(q)) return 'legalSex';
     if (/\b(transgender|trans experience)\b/.test(q)) return 'transgender';
-    if (/\b(sexual orientation|lgbtq?\+?)\b/.test(q)) return 'sexualOrientation';
-    if (/\b(races?|racial|ethnicit(y|ies)|ethnic|ethnic origin|ethnic background|ancestry|heritage)\b/.test(q)) return 'race';
-    if (/\b(hispanic|latin[oax]|latine)\b/.test(q)) return 'hispanicLatino';
-    if (/\b(gender|sex)\b/.test(q)) return 'gender';
+    if (gender) return 'gender';
     if (/\bveteran\b|\b(military|armed forces) (status|service)\b/.test(q)) return 'veteran';
     if (/\bdisabilit/.test(q)) return 'disability';
     if (/\bpronouns?\b/.test(q)) return 'pronouns';
@@ -533,9 +543,10 @@
       if (!isFile && (RULES[1].re.test(c.text) || RULES[2].re.test(c.text))) return { key: 'consent', confidence: c.weight, via };
       if (!isFile && !/\bpronounc/.test(c.text)) {
         let identity = identityKey(c.text);
-        const genderOptions = CHOICE_TYPES.includes(type) && ot.split('|').filter((option) => genderIdentity(option)).length >= 2;
-        if (genderOptions && (identity === 'identityQuestion' || (!identity && /\bidentify\b/.test(c.text)))) identity = 'gender';
-        if (identity === 'gender' && !genderOptions && /^(have|do|did|are|were|would|can)\b/.test(c.text) && ot.split('|').some((option) => /^(yes|no)$/.test(option.trim()))) identity = 'identityQuestion';
+        const optionKind = CHOICE_TYPES.includes(type) ? identityOptionKind(String(f.optionsText || '').split('|')) : null;
+        if (optionKind && ((identity === 'hispanicLatino' && optionKind === 'race' && /\b(race|ethnicit)\b/.test(c.text)) || identity === 'identityQuestion' || (!identity && /\b(identify|identity|describ\w*|background|category|demographic|select one|choose one)\b/.test(c.text)))) identity = optionKind;
+        if (identity === 'race' && !optionKind && /\b(hispanic|latin[oax]|latine)\b/.test(c.text) && ot.split('|').some((option) => /^(yes|no)\b/.test(option.trim()))) identity = 'hispanicLatino';
+        if (identity === 'gender' && optionKind !== 'gender' && /^(have|do|did|are|were|would|can)\b/.test(c.text) && ot.split('|').some((option) => /^(yes|no)$/.test(option.trim()))) identity = 'identityQuestion';
         if (identity) return { key: identity, confidence: c.weight, via };
         const region = regionFieldKey(c.text, String(f.optionsText || ''), type);
         if (region) return { key: region, confidence: c.weight, via };
@@ -911,8 +922,122 @@
     if (!identity) return [value];
     return [value, ...[...GENDER_NAMES].filter(([, id]) => id === identity).map(([name]) => name)];
   }
-  function chooseIdentityOption(opts, desired, key) {
+  function identityText(value) {
+    return semanticText(value).replace(/^(?:i identify as|i am|im) (?:an? )?|^an? /, '');
+  }
+
+  // These are self-identification categories. Geographic country and region aliases must never
+  // determine someone's race or sexual orientation. A narrower explicit identity may match a
+  // wider category, but a wider identity must not select one of its narrower categories.
+  const RACE_NAMES = {
+    asian: ['asian', 'asian american', 'asian or asian american', 'asian or asian british', 'asian asian british', 'asian british asian', 'asian or british asian'],
+    southAsian: ['south asian', 'asian indian', 'indian asian', 'south asian british', 'south asian asian indian'],
+    eastAsian: ['east asian', 'chinese', 'japanese', 'korean'],
+    southeastAsian: ['southeast asian', 'south east asian', 'southeastern asian', 'filipino', 'vietnamese'],
+    centralAsian: ['central asian'],
+    black: ['black', 'african american', 'black african american', 'black or african american', 'african american or black', 'black or black british', 'black black british caribbean or african', 'black or british black', 'black african caribbean or black british'],
+    blackAfrican: ['black african', 'african black'],
+    blackCaribbean: ['black caribbean', 'caribbean black'],
+    white: ['white', 'caucasian', 'white caucasian', 'caucasian white', 'white or caucasian', 'caucasian or white'],
+    whiteBritish: ['white british'],
+    pacificIslander: ['pacific islander', 'native hawaiian or other pacific islander', 'native hawaiian or pacific islander', 'native hawaiian and other pacific islander', 'native hawaiian other pacific islander', 'nhpi'],
+    nativeHawaiian: ['native hawaiian'],
+    americanIndianAlaskaNative: ['american indian or alaska native', 'american indian alaska native', 'american indian or alaskan native', 'native american or alaska native', 'native american', 'aian'],
+    americanIndian: ['american indian'],
+    alaskaNative: ['alaska native', 'alaskan native'],
+    indigenous: ['indigenous', 'indigenous peoples'],
+    multiracial: ['two or more races', 'two or more ethnicities', 'multiple races', 'multiple ethnicities', 'mixed race', 'mixed or multiple ethnic groups', 'mixed multiple ethnic groups', 'multiracial', 'multi racial', 'biracial'],
+    hispanic: ['hispanic or latino', 'hispanic latino', 'hispanic', 'latino', 'latina', 'latinx', 'hispanic or latino of any race', 'hispanic or latino any race'],
+    mena: ['middle eastern or north african', 'middle eastern north african', 'middle eastern or north african mena', 'mena'],
+  };
+  const RACE_PARENT = { southAsian: 'asian', eastAsian: 'asian', southeastAsian: 'asian', centralAsian: 'asian', blackAfrican: 'black', blackCaribbean: 'black', whiteBritish: 'white', nativeHawaiian: 'pacificIslander', americanIndian: 'americanIndianAlaskaNative', alaskaNative: 'americanIndianAlaskaNative' };
+  const ORIENTATION_NAMES = {
+    straight: ['straight', 'heterosexual', 'heterosexual straight', 'straight heterosexual', 'heterosexual or straight', 'straight or heterosexual'],
+    gay: ['gay', 'gay man'],
+    lesbian: ['lesbian', 'gay woman'],
+    gayLesbian: ['gay or lesbian', 'lesbian or gay', 'gay lesbian', 'lesbian gay', 'homosexual', 'gay or lesbian homosexual', 'homosexual gay or lesbian', 'gay lesbian same sex attracted', 'gay or lesbian same sex attracted'],
+    bisexual: ['bisexual', 'bi', 'bisexual bi', 'bi bisexual'],
+    pansexual: ['pansexual', 'pan'],
+    biPan: ['bisexual or pansexual', 'pansexual or bisexual', 'bisexual pansexual', 'pansexual bisexual'],
+    asexual: ['asexual', 'ace', 'asexual ace', 'ace asexual'],
+    queer: ['queer'],
+    questioning: ['questioning', 'questioning unsure', 'unsure questioning'],
+    demisexual: ['demisexual'],
+  };
+  const ORIENTATION_PARENT = { gay: 'gayLesbian', lesbian: 'gayLesbian', bisexual: 'biPan', pansexual: 'biPan' };
+
+  function identityAlias(table, value) {
+    const text = identityText(value);
+    return Object.keys(table).find((key) => table[key].includes(text)) || null;
+  }
+
+  function raceIdentity(value) {
+    const label = String(value || '').replace(/\s*(?:\(|[-–—:]\s*)(?:(?:a person|persons?|individuals?|people) (?:having|with|of) origins?|includ(?:es|ing)\b)[^)]*\)?\s*$/i, '');
+    const text = identityText(label);
+    // Many US forms explicitly combine race with Hispanic/Latino ethnicity in their choices.
+    // Only an explicitly provided ethnicity answer permits selecting a qualified category.
+    const qualifier = text.match(/\s+(not|non)(?: of)? hispanic(?: or)? latino(?: origin)?$/);
+    const base = qualifier ? text.slice(0, qualifier.index) : text;
+    const id = identityAlias(RACE_NAMES, base);
+    return { id, ethnicity: qualifier ? 'no' : null };
+  }
+
+  function hispanicIdentity(value) {
+    const text = identityText(value);
+    if (/^(?:no|n|false)(?: |$)|^(?:not|non)(?: of)? hispanic(?: or)? latino(?: origin)?$/.test(text)) return 'no';
+    if (/^(?:yes|y|true)(?: |$)/.test(text) || identityAlias(RACE_NAMES, value) === 'hispanic') return 'yes';
+    return null;
+  }
+
+  function raceComponents(value) {
+    if (raceIdentity(value).id) return [];
+    const parts = String(value || '').split(/\s*(?:[,;|+\n]|\band\b)\s*/i).filter(Boolean);
+    const identities = parts.map((part) => raceIdentity(part).id);
+    return parts.length > 1 && identities.every((id) => id && id !== 'hispanic') && new Set(identities).size === parts.length ? parts : [];
+  }
+
+  function chooseRaceOptions(options, desired, context) {
+    const parts = raceComponents(desired);
+    if (parts.length) {
+      const indices = parts.map((part) => chooseOption(options, part, 'race', context));
+      if (indices.every((index) => index >= 0) && new Set(indices).size === parts.length) return indices;
+    }
+    const index = chooseOption(options, desired, 'race', context);
+    return index < 0 ? [] : [index];
+  }
+
+  function orientationIdentity(value) {
+    return identityAlias(ORIENTATION_NAMES, value);
+  }
+
+  function identityOptionKind(options) {
+    const counts = {
+      gender: new Set(options.map(genderIdentity).filter(Boolean)).size,
+      race: new Set(options.map((value) => raceIdentity(value).id).filter(Boolean)).size,
+      sexualOrientation: new Set(options.map(orientationIdentity).filter(Boolean)).size,
+    };
+    const matches = Object.keys(counts).filter((key) => counts[key] >= 2);
+    return matches.length === 1 ? matches[0] : null;
+  }
+
+  function identityCandidates(key, value) {
+    if (key === 'gender') return genderCandidates(value);
+    if (key === 'race') {
+      const id = raceIdentity(value).id;
+      return id ? [value, ...RACE_NAMES[id], ...(RACE_NAMES[RACE_PARENT[id]] || [])] : [value];
+    }
+    if (key === 'sexualOrientation') {
+      const id = orientationIdentity(value);
+      return id ? [value, ...ORIENTATION_NAMES[id], ...(ORIENTATION_NAMES[ORIENTATION_PARENT[id]] || [])] : [value];
+    }
+    return [value];
+  }
+
+  function chooseIdentityOption(opts, desired, key, context) {
     const d = semanticText(desired);
+    const desiredRace = key === 'race' ? raceIdentity(desired) : null;
+    const profileEthnicity = hispanicIdentity(context && context.hispanicLatino);
+    if (desiredRace && ((desiredRace.ethnicity && profileEthnicity && desiredRace.ethnicity !== profileEthnicity) || (desiredRace.id === 'hispanic' && profileEthnicity === 'no'))) return -1;
     const exact = opts.find((o) => semanticText(o.t || o.v) === d);
     if (exact) return exact.i;
     if (key === 'gender' || key === 'sexAtBirth' || key === 'legalSex') {
@@ -920,8 +1045,7 @@
       if (!identity) return -1;
       const same = opts.find((o) => genderIdentity(o.t || o.v) === identity);
       if (same) return same.i;
-      // An explicitly stated trans/cis man or woman can choose the corresponding broader gender.
-      // A broad gender must never select a trans or cis-specific option.
+      // Explicit trans/cis identity can map to a corresponding broader gender category.
       if (key === 'gender' && /^(transgender|cisgender)(Male|Female)$/.test(identity)) {
         const broad = identity.endsWith('Female') ? 'female' : 'male';
         const match = opts.find((o) => genderIdentity(o.t || o.v) === broad);
@@ -929,12 +1053,31 @@
       }
     }
     if (key === 'race') {
-      const region = canonicalRegion(desired);
-      if (region && ['south asia', 'east asia', 'southeast asia', 'central asia'].includes(region)) {
-        const same = opts.find((o) => canonicalRegion(o.raw || o.t || o.v) === region);
+      if (!desiredRace.id) {
+        const multi = raceComponents(desired);
+        const combined = multi.length && opts.find((o) => raceIdentity(o.raw || o.t || o.v).id === 'multiracial' && !raceIdentity(o.raw || o.t || o.v).ethnicity);
+        return combined ? combined.i : -1;
+      }
+      const ethnicity = desiredRace.ethnicity || profileEthnicity;
+      const candidates = opts.map((o) => ({ ...o, race: raceIdentity(o.raw || o.t || o.v) }))
+        .filter((o) => !o.race.ethnicity || o.race.ethnicity === ethnicity);
+      for (const id of [desiredRace.id, RACE_PARENT[desiredRace.id]].filter(Boolean)) {
+        const same = candidates.find((o) => o.race.id === id && !o.race.ethnicity) || candidates.find((o) => o.race.id === id);
         if (same) return same.i;
-        const broad = opts.find((o) => semanticText(o.t || o.v) === 'asian');
-        if (broad) return broad.i;
+      }
+      // Combined race/ethnicity forms offer Hispanic/Latino plus non-Hispanic race categories.
+      // The explicitly saved Yes is sufficient to choose the combined category.
+      if (ethnicity === 'yes' && opts.some((o) => raceIdentity(o.raw || o.t || o.v).ethnicity === 'no')) {
+        const combined = candidates.find((o) => o.race.id === 'hispanic');
+        if (combined) return combined.i;
+      }
+    }
+    if (key === 'sexualOrientation') {
+      const orientation = orientationIdentity(desired);
+      if (!orientation) return -1;
+      for (const id of [orientation, ORIENTATION_PARENT[orientation]].filter(Boolean)) {
+        const same = opts.find((o) => orientationIdentity(o.raw || o.t || o.v) === id);
+        if (same) return same.i;
       }
     }
     return -1;
@@ -995,15 +1138,22 @@
   }
 
   /** options: [{ text, value }]. Returns the best index or -1. */
-  function chooseOption(options, desired, key) {
+  function chooseOption(options, desired, key, context) {
     if (desired === undefined || desired === null || String(desired).trim() === '') return -1;
     const opts = options.map((o, i) => ({ i, t: norm(o.text), v: norm(o.value), raw: o.text })).filter((o) => (o.t || o.v) && !PLACEHOLDER.test(o.t));
     if (!opts.length) return -1;
     const d = norm(desired);
 
     if (DECLINE_RE.test(d)) {
-      const m = opts.find((o) => DECLINE_RE.test(o.t));
+      const m = opts.find((o) => DECLINE_RE.test(o.t) && (!isIdentityField(key) || /^(?:i (?:would )?(?:like to )?)?(?:decline|prefer not|do not wish|don'?t wish|choose not|rather not|do not want|don'?t want|not specified|not disclosed|no answer|no response|skip this question|withhold)/.test(o.t)));
       return m ? m.i : -1;
+    }
+    if (['gender', 'sexAtBirth', 'legalSex', 'race', 'sexualOrientation'].includes(key)) return chooseIdentityOption(opts, desired, key, context);
+    if (key === 'hispanicLatino') {
+      const ethnicity = hispanicIdentity(desired);
+      if (!ethnicity) return -1;
+      const match = opts.find((o) => hispanicIdentity(o.raw || o.t || o.v) === ethnicity);
+      return match ? match.i : -1;
     }
     if (/^(yes|y|true)$/.test(d)) {
       const m = opts.find((o) => YES.test(o.t)) || opts.find((o) => /^(yes|true|1)$/.test(o.v));
@@ -1017,7 +1167,7 @@
     if (['region', 'country', 'preferredRegion', 'originRegion', 'regionQuestion'].includes(key)) {
       return chooseRegionOption(opts, desired);
     }
-    if (['gender', 'sexAtBirth', 'legalSex', 'race', 'identityQuestion'].includes(key)) return chooseIdentityOption(opts, desired, key);
+    if (key === 'identityQuestion') return chooseIdentityOption(opts, desired, key, context);
 
     const targets = aliases(d);
     for (const t of targets) {
@@ -1063,9 +1213,9 @@
   /** Well-understood question variants can reuse earlier answers without guessing at fuzzy wording. */
   function savedIntent(label, key) {
     const q = semanticText(label);
-    const identity = identityKey(label);
-    if (identity || IDENTITY_KEYS.has(key)) {
-      return identity === 'gender' && !/^(are|do|does|did|would|can|have) you\b/.test(q) ? 'gender' : '';
+    const identity = identityKey(label) || (IDENTITY_KEYS.has(key) ? key : null);
+    if (identity) {
+      return ['gender', 'race', 'sexualOrientation'].includes(identity) && !/^(are|do|does|did|would|can|have) you\b/.test(q) ? identity : '';
     }
     if (key === 'region' || regionFieldKey(label, '', '') === 'region' || /^(current country|country|country of residence|country region of residence|where are you (currently )?based)$/.test(q)) return 'residenceRegion';
     if (/^(preferred (geographic )?region|region preference|which region (do you|would you) prefer( to work in)?)$/.test(q)) return 'preferredRegion';
@@ -1083,9 +1233,14 @@
         return code ? countryCode(candidate) === code : !!canonicalRegion(v) && regionPath(candidate).includes(canonicalRegion(v));
       })) || null;
     }
-    if (intent === 'gender') {
-      const first = genderIdentity(values[0]);
-      if (first && values.every((v) => genderIdentity(v) === first)) return values[0];
+    if (intent === 'gender' || intent === 'sexualOrientation') {
+      const identify = intent === 'gender' ? genderIdentity : orientationIdentity;
+      const first = identify(values[0]);
+      if (first && values.every((v) => identify(v) === first)) return values[0];
+    }
+    if (intent === 'race') {
+      const first = raceIdentity(values[0]);
+      if (first.id && values.every((v) => { const r = raceIdentity(v); return r.id === first.id && r.ethnicity === first.ethnicity; })) return values[0];
     }
     return null;
   }
@@ -1249,7 +1404,7 @@
     }
   }
 
-  JC.rules = { yearsAnswer, yearsDetail, mergedMonths, parseLanguages, levelCandidates, degreeCandidates, formerEmployerOf, formerEmployerAnswer, choosePhoneCode, dialCode, evidenceAnswer, experienceTerms, chooseResumeSource, sameValue, timeZoneCandidates, classifyField, valueForKey, chooseOption, matchSavedAnswer, relevantSavedAnswers, mergeAnswers, isCompanySpecific, looksSensitive, NEVER_REMEMBER, humanize, norm, payPeriod, amounts, parseAmount, toNumberValue, emptyReason, LONG_LABEL, identityKey, isIdentityField, regionPath, canonicalRegion, regionSearchTerms, hasGeographicOptions, isGeographicCategory, genderCandidates, countryCode };
+  JC.rules = { yearsAnswer, yearsDetail, mergedMonths, parseLanguages, levelCandidates, degreeCandidates, formerEmployerOf, formerEmployerAnswer, choosePhoneCode, dialCode, evidenceAnswer, experienceTerms, chooseResumeSource, sameValue, timeZoneCandidates, classifyField, valueForKey, chooseOption, matchSavedAnswer, relevantSavedAnswers, mergeAnswers, isCompanySpecific, looksSensitive, NEVER_REMEMBER, humanize, norm, payPeriod, amounts, parseAmount, toNumberValue, emptyReason, LONG_LABEL, identityKey, isIdentityField, regionPath, canonicalRegion, regionSearchTerms, hasGeographicOptions, isGeographicCategory, genderCandidates, identityCandidates, identityOptionKind, chooseRaceOptions, countryCode };
 
   if (typeof module !== 'undefined' && module.exports) module.exports = JC;
 })(typeof globalThis !== 'undefined' ? globalThis : self);

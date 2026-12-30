@@ -1,0 +1,29 @@
+<!doctype html><html><head><title>Voluntary self-identification | Acme</title></head><body>
+<h1>Apply for a role at Acme</h1>
+<form id="application-form">
+  <label>First name <input name="first_name" required></label>
+  <label>Last name <input name="last_name" required></label>
+  <label>Email <input type="email" name="email" required></label>
+  <label>Race / Ethnicity <select id="race" required><option value="">Select</option><option>Asian (Not Hispanic or Latino)</option><option>White (Not Hispanic or Latino)</option><option>Hispanic or Latino (of any race)</option><option>Prefer not to answer</option></select></label>
+  <label>Race <select id="race-neutral" required><option value="">Select</option><option>Asian</option><option>Black or African American</option><option>White</option><option>Two or more races</option><option>Prefer not to answer</option></select></label>
+  <label>Ethnic background <select id="race-narrow" required><option value="">Select</option><option>East Asian</option><option>White</option></select></label>
+  <fieldset><legend>Race (select all that apply)</legend><label><input type="checkbox" name="race_multi" value="asian">Asian</label><label><input type="checkbox" name="race_multi" value="white">White</label><label><input type="checkbox" name="race_multi" value="black">Black or African American</label><label><input type="checkbox" name="race_multi" value="decline">Prefer not to answer</label></fieldset>
+  <label>Are you Hispanic or Latino (ethnicity)? <select id="hispanic" required><option value="">Select</option><option>Yes</option><option>No</option><option>Prefer not to answer</option></select></label>
+  <label>Sexual orientation <select id="orientation" required><option value="">Select</option><option>Not heterosexual</option><option>Gay or Lesbian</option><option>Bisexual</option><option>Straight (heterosexual)</option><option>Prefer not to answer</option></select></label>
+  <label>Sexuality <select id="orientation-specific" required><option value="">Select</option><option>Gay</option><option>Lesbian</option><option>Bisexual</option><option>Heterosexual</option></select></label>
+  <label>Which of the following best describes you? <select id="generic" required><option value="">Select</option><option>Gay or Lesbian</option><option>Bisexual</option><option>Straight</option><option>Prefer not to say</option></select></label>
+  <div><label id="orientation-label">Sexual orientation</label><button type="button" aria-haspopup="listbox" aria-labelledby="orientation-label" id="custom-orientation" aria-controls="orientation-menu">Select One</button><div id="orientation-menu"></div></div>
+  <div><label id="other-label">Other open menu</label><div role="listbox" id="unrelated-menu"><div role="option" onclick="this.setAttribute('data-picked', 'yes')">Straight</div><div role="option" onclick="this.setAttribute('data-picked', 'yes')">Bisexual</div></div></div>
+  <label>Do you identify as LGBTQ+? <select id="membership" required><option value="">Select</option><option>Yes</option><option>No</option><option>Prefer not to answer</option></select></label>
+  <button type="button" id="next">Next</button>
+</form>
+<script>
+  document.getElementById('custom-orientation').addEventListener('click', () => {
+    const menu = document.getElementById('orientation-menu');
+    menu.innerHTML = '<ul role="listbox"><li role="option">Straight</li><li role="option">Gay or Lesbian</li><li role="option">Bisexual</li><li role="option">Prefer not to answer</li></ul>';
+    menu.querySelectorAll('[role="option"]').forEach((option) => option.addEventListener('click', () => {
+      document.getElementById('custom-orientation').textContent = option.textContent;
+      menu.textContent = '';
+    }));
+  });
+</script></body></html>

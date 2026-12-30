@@ -18,6 +18,7 @@ const extPath = path.resolve(here, '../../extension');
 const fx = (f) => readFileSync(path.join(here, 'fixtures', f), 'utf8');
 
 const ROUTES = {
+  'https://job-boards.greenhouse.io/acme/jobs/identity-choices': fx('identity-choices.html'),
   'https://job-boards.greenhouse.io/acme/jobs/region-intelligence': fx('region-intelligence.html'),
   'https://job-boards.greenhouse.io/acme/jobs/123': fx('greenhouse-job.html'),
   'https://job-boards.greenhouse.io/embed/job_app?for=acme&token=123': fx('greenhouse-job.html'),
@@ -228,6 +229,38 @@ try {
         const actual = await p.evaluate(() => ['region', 'continent', 'country', 'gender', 'subdivision'].map((id) => document.getElementById(id).value));
         assert.deepEqual(actual, [region, continent, countryLabel, genderLabel, subdivision], country);
         assert.equal(await p.textContent('#custom-region'), customRegion, country);
+        await p.close();
+      }
+    } finally {
+      await ext.evaluate((s) => chrome.storage.local.set({ profile: s.profile, settings: s.settings || {} }), saved);
+    }
+  });
+  await check('identity choices: race, ethnicity and sexual orientation stay distinct', async () => {
+    const saved = await ext.evaluate(() => chrome.storage.local.get(['profile', 'settings']));
+    const cases = [
+      { eeo: { race: 'South Asian', hispanicLatino: 'No', sexualOrientation: 'Heterosexual' }, race: 'Asian (Not Hispanic or Latino)', neutral: 'Asian', narrow: '', multiple: ['asian'], hispanic: 'No', orientation: 'Straight (heterosexual)', specific: 'Heterosexual', generic: 'Straight', custom: 'Straight' },
+      { eeo: { race: 'Asian', sexualOrientation: 'Gay or Lesbian' }, race: '', neutral: 'Asian', narrow: '', multiple: ['asian'], hispanic: 'Prefer not to answer', orientation: 'Gay or Lesbian', specific: '', generic: 'Gay or Lesbian', custom: 'Gay or Lesbian' },
+      { eeo: { race: 'Asian, White', hispanicLatino: 'No', sexualOrientation: 'Bisexual' }, race: '', neutral: 'Two or more races', narrow: '', multiple: ['asian', 'white'], hispanic: 'No', orientation: 'Bisexual', specific: 'Bisexual', generic: 'Bisexual', custom: 'Bisexual' },
+      { eeo: {}, answers: [{ question: 'What is your race or ethnicity?', answer: 'Black' }, { question: 'What is your sexual orientation?', answer: 'Bisexual' }], race: 'Prefer not to answer', neutral: 'Black or African American', narrow: '', multiple: ['black'], hispanic: 'Prefer not to answer', orientation: 'Bisexual', specific: 'Bisexual', generic: 'Bisexual', custom: 'Bisexual' },
+    ];
+    try {
+      for (const c of cases) {
+        await ext.evaluate(async ({ s, c }) => {
+          const profile = globalThis.JC.normalizeProfile({ ...s.profile, personal: { ...s.profile.personal, country: 'Germany' }, eeo: c.eeo, answers: c.answers || [] });
+          await chrome.storage.local.set({ profile, settings: { ...s.settings, aiCheck: false, aiAnswer: false, autoNext: false } });
+        }, { s: saved, c });
+        const p = await open('https://job-boards.greenhouse.io/acme/jobs/identity-choices');
+        const result = await bridge(p, () => window.jobCopilot.autofill());
+        assert.equal(result.ok, true, JSON.stringify(c.eeo));
+        const actual = await p.evaluate(() => ['race', 'race-neutral', 'race-narrow', 'hispanic', 'orientation', 'orientation-specific', 'generic', 'membership'].map((id) => document.getElementById(id).value));
+        assert.deepEqual(actual, [c.race, c.neutral, c.narrow, c.hispanic, c.orientation, c.specific, c.generic, 'Prefer not to answer'], JSON.stringify(c.eeo));
+        assert.deepEqual(await p.locator('input[name="race_multi"]:checked').evaluateAll((els) => els.map((e) => e.value)), c.multiple);
+        assert.equal(await p.textContent('#custom-orientation'), c.custom);
+        assert.equal(await p.locator('#unrelated-menu [data-picked]').count(), 0, 'never select from another open dropdown');
+        await p.click('#next');
+        await p.waitForTimeout(200);
+        const answers = await ext.evaluate(async () => (await chrome.storage.local.get('profile')).profile.answers);
+        assert.deepEqual(answers.map((a) => ({ question: a.question, answer: a.answer })), c.answers || [], 'no demographic answers automatically remembered');
         await p.close();
       }
     } finally {

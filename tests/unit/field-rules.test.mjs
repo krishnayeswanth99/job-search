@@ -397,3 +397,43 @@ test('geography matches a global range of countries, ISO codes, and combined cho
   assert.equal(JC.rules.hasGeographicOptions([{ text: 'Georgia' }, { text: 'Texas' }]), false);
   assert.equal(key({ label: 'Where are you based?', type: 'select', optionsText: 'Europe / Africa | Asia / Oceania' }), 'region');
 });
+
+test('race and ethnicity use explicit identity categories, including qualified EEO choices', () => {
+  const opts = (...labels) => labels.map((text) => ({ text, value: text }));
+  const qualified = opts('Asian (Not Hispanic or Latino)', 'White (Not Hispanic or Latino)', 'Hispanic or Latino (of any race)', 'Prefer not to answer');
+  assert.equal(chooseOption(qualified, 'South Asian', 'race', { hispanicLatino: 'No' }), 0);
+  assert.equal(chooseOption(qualified, 'Asian', 'race'), -1);
+  assert.equal(chooseOption(qualified, 'Asian', 'race', { hispanicLatino: 'Yes' }), 2);
+  assert.equal(chooseOption(qualified, 'Asian (Not Hispanic or Latino)', 'race'), 0);
+  assert.equal(chooseOption(qualified, 'Asian (Not Hispanic or Latino)', 'race', { hispanicLatino: 'Yes' }), -1);
+  assert.equal(chooseOption(opts('White or Caucasian', 'Black or African American'), 'Black', 'race'), 1);
+  assert.equal(chooseOption(opts('Asian Indian', 'East Asian'), 'Asian', 'race'), -1);
+  assert.equal(chooseOption(opts('Asian', 'White'), 'India', 'race'), -1);
+  assert.equal(chooseOption(opts('Asian', 'White'), 'South Asia', 'race'), -1);
+  assert.equal(chooseOption(opts('American Indian or Alaska Native', 'Asian'), 'Indian', 'race'), -1);
+  assert.equal(chooseOption(opts('White', 'Other (prefer not to say)', 'I prefer not to answer'), JC.DECLINE, 'race'), 2);
+  assert.equal(chooseOption(opts('Hispanic or Latino', 'Not Hispanic or Latino'), 'Yes', 'hispanicLatino'), 0);
+  assert.equal(chooseOption(opts('Hispanic or Latino', 'Not Hispanic or Latino'), 'No', 'hispanicLatino'), 1);
+  assert.equal(key({ label: 'Are you Hispanic or Latino (ethnicity)?', type: 'radio', optionsText: 'Yes | No' }), 'hispanicLatino');
+  assert.equal(key({ label: 'Ethnicity (Hispanic or Latino)', type: 'select', optionsText: 'Yes | No' }), 'hispanicLatino');
+  assert.deepEqual([...JC.rules.chooseRaceOptions(opts('Asian', 'White', 'Black'), 'Asian, White', {})], [0, 1]);
+  assert.deepEqual([...JC.rules.chooseRaceOptions(opts('Asian', 'Black'), 'Asian, White', {})], []);
+  assert.equal(chooseOption(opts('Asian', 'Two or more races', 'White'), 'Asian, White', 'race'), 1);
+});
+
+test('sexual orientation matches synonyms and never guesses a more specific or negated choice', () => {
+  const opts = (...labels) => labels.map((text) => ({ text, value: text }));
+  assert.equal(chooseOption(opts('Not heterosexual', 'Bisexual', 'Straight (heterosexual)'), 'Heterosexual', 'sexualOrientation'), 2);
+  assert.equal(chooseOption(opts('Heterosexual or straight', 'Gay or lesbian'), 'Straight', 'sexualOrientation'), 0);
+  assert.equal(chooseOption(opts('Gay or Lesbian', 'Bisexual'), 'Lesbian', 'sexualOrientation'), 0);
+  assert.equal(chooseOption(opts('Gay', 'Lesbian'), 'Gay or Lesbian', 'sexualOrientation'), -1);
+  assert.equal(chooseOption(opts('Bisexual or Pansexual', 'Gay'), 'Pansexual', 'sexualOrientation'), 0);
+  assert.equal(chooseOption(opts('Heterosexual', 'Other sexual orientation'), 'Queer', 'sexualOrientation'), -1);
+  assert.equal(chooseOption(opts('Yes', 'No'), 'Straight', 'sexualOrientation'), -1);
+  assert.equal(chooseOption(opts('Bisexual', 'I prefer not to answer'), JC.DECLINE, 'sexualOrientation'), 1);
+  assert.equal(key({ label: 'What is your sexuality?', type: 'select' }), 'sexualOrientation');
+  assert.equal(key({ label: 'Which of the following best describes you?', type: 'select', optionsText: 'Straight | Gay or Lesbian | Bisexual' }), 'sexualOrientation');
+  assert.equal(key({ label: 'Do you identify as LGBTQ+?', type: 'radio', optionsText: 'Yes | No' }), 'identityQuestion');
+  assert.equal(key({ label: 'Do you identify as heterosexual?', type: 'radio', optionsText: 'Yes | No' }), 'identityQuestion');
+  assert.equal(key({ label: 'Which sexual orientation and gender identity applies?', type: 'select', optionsText: 'Yes | No' }), 'identityQuestion');
+});

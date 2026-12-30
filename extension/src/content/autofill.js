@@ -92,12 +92,13 @@
     if (key === 'timeZone') return R.timeZoneCandidates(value, new Date().getTimezoneOffset());
     if (key === 'degree') return R.degreeCandidates(value);
     if (['region', 'preferredRegion', 'country', 'originRegion'].includes(key)) return R.regionSearchTerms(value);
-    if (key === 'gender') return R.genderCandidates(value);
+    if (['gender', 'race', 'sexualOrientation'].includes(key)) return R.identityCandidates(key, value);
     return [value];
   }
   let overrideSource = null; // 'ai' when the on-device AI's answers are filled
   let userCountry = ''; // set per autofill run: picks between countries sharing a dialing code
   let userState = '';
+  let identityContext = {}; // only explicitly stored self-identification values, kept local
   function chooseFrom(opts, desiredList, key) {
     if (key === 'phoneCountryCode') return R.choosePhoneCode(opts, desiredList[0], userCountry);
     if (key === 'location' && userCountry && opts.some((o) => R.isGeographicCategory(o.text))) return R.chooseOption(opts, userCountry, 'region');
@@ -108,9 +109,9 @@
       if (state >= 0) return state;
     }
     // Semantic aliases can search a picker, but the original value decides which option is valid.
-    const semanticChoice = ['region', 'country', 'preferredRegion', 'originRegion', 'regionQuestion', 'gender'].includes(key);
+    const semanticChoice = ['region', 'country', 'preferredRegion', 'originRegion', 'regionQuestion', 'gender', 'race', 'sexualOrientation'].includes(key);
     for (const d of semanticChoice ? desiredList.slice(0, 1) : desiredList) {
-      const i = R.chooseOption(opts, d, key);
+      const i = R.chooseOption(opts, d, key, identityContext);
       if (i >= 0) return i;
     }
     return -1;
@@ -118,6 +119,14 @@
 
   function fillSelect(el, desired, key) {
     const opts = [...el.options].map((o) => ({ value: o.value, text: o.text }));
+    if (key === 'race' && el.multiple) {
+      const selected = R.chooseRaceOptions(opts, desired, identityContext);
+      if (!selected.length) return false;
+      [...el.options].forEach((option, index) => { option.selected = selected.includes(index); });
+      fire(el, 'input');
+      fire(el, 'change');
+      return true;
+    }
     const i = key === 'resumeSource' ? R.chooseResumeSource(opts) : chooseFrom(opts, choices(key, desired), key);
     if (i < 0) return false;
     if (el.selectedIndex === i) return true;
@@ -126,6 +135,12 @@
   }
 
   function fillGroup(f, desired) {
+    if (f.key === 'race' && f.type === 'checkbox') {
+      const selected = R.chooseRaceOptions(f.options, desired, identityContext);
+      if (!selected.length) return false;
+      f.els.forEach((el, index) => setChecked(el, selected.includes(index)));
+      return true;
+    }
     const i = f.key === 'resumeSource' ? R.chooseResumeSource(f.options) : chooseFrom(f.options, choices(f.key, desired), f.key);
     if (i < 0) return false;
     const target = f.els[i];
@@ -171,7 +186,7 @@
     const geography = f.key === 'region' || f.key === 'country' || f.key === 'state';
     // Current, explicitly supplied identity and residence data supersede old answers.
     if (identity && v && v !== JC.DECLINE) return { value: v, source: 'profile' };
-    const fits = (value) => !f.options || !f.options.length || chooseFrom(f.options, choices(f.key, value), f.key) >= 0;
+    const fits = (value) => !f.options || !f.options.length || (f.key === 'race' && (f.type === 'checkbox' || f.el.multiple) ? R.chooseRaceOptions(f.options, value, identityContext).length > 0 : chooseFrom(f.options, choices(f.key, value), f.key) >= 0);
     if (geography && v && fits(v)) return { value: v, source: 'profile' };
     const saved = R.matchSavedAnswer(f.label, profile.answers, { ...(JC.memory ? JC.memory.context() : {}), profileKey: f.key });
     if (saved && fits(saved)) {
@@ -211,6 +226,7 @@
     const profile = JC.normalizeProfile(opts.profile);
     userCountry = (profile.personal || {}).country || '';
     userState = (profile.personal || {}).state || '';
+    identityContext = { hispanicLatino: (profile.eeo || {}).hispanicLatino || '' };
     overrideSource = opts.overrideSource === 'ai' ? 'ai' : null;
     const profileWins = opts.profileWins !== false;
     const combos = [];
@@ -474,9 +490,11 @@
   /** What the field shows now, as text (selected option text for choices). */
   function currentValue(f) {
     if (f.els && f.els.length > 1) {
+      if (f.key === 'race' && f.type === 'checkbox') return f.els.filter((e) => e.checked).map((e) => JC.fields.labelFor(e) || e.value).join(', ');
       const c = f.els.find((e) => e.checked);
       return c ? JC.fields.labelFor(c) || c.value : '';
     }
+    if (f.type === 'select' && f.key === 'race' && f.el.multiple) return [...f.el.selectedOptions].map((o) => o.text).join(', ');
     if (f.type === 'select') return f.el.selectedIndex > 0 || f.el.value ? (f.el.options[f.el.selectedIndex] || {}).text || '' : '';
     if (f.type === 'checkbox') return f.el.checked ? 'yes' : 'no';
     if (f.type === 'listbox') return f.listboxEmpty ? '' : f.listboxText || '';
@@ -487,10 +505,18 @@
   function matches(f, site, ours) {
     if (f.type === 'select') {
       const opts = [...f.el.options].map((o) => ({ value: o.value, text: o.text }));
+      if (f.key === 'race' && f.el.multiple) {
+        const selected = R.chooseRaceOptions(opts, ours, identityContext);
+        return !!selected.length && [...f.el.options].every((option, index) => option.selected === selected.includes(index));
+      }
       const i = chooseFrom(opts, choices(f.key, ours), f.key);
       return i < 0 ? !R.isIdentityField(f.key, f.label) && f.key !== 'region' : i === f.el.selectedIndex;
     }
     if (f.els && f.els.length > 1) {
+      if (f.key === 'race' && f.type === 'checkbox') {
+        const selected = R.chooseRaceOptions(f.options, ours, identityContext);
+        return !!selected.length && f.els.every((el, index) => el.checked === selected.includes(index));
+      }
       const i = chooseFrom(f.options, choices(f.key, ours), f.key);
       return i < 0 ? !R.isIdentityField(f.key, f.label) && f.key !== 'region' : !!(f.els[i] && f.els[i].checked);
     }
@@ -627,13 +653,16 @@
       (el.id && document.querySelector(`[aria-controls="${CSS.escape(el.id)}"], [aria-owns="${CSS.escape(el.id)}"]`)) ||
       el;
     const before = new Set(visibleMenuItems());
+    const sensitive = R.isIdentityField(key);
+    const linkedMenus = () => [el, control].flatMap((node) => [node.getAttribute('aria-controls'), node.getAttribute('aria-owns')]).filter(Boolean).flatMap((ids) => ids.split(/\s+/)).map((id) => document.getElementById(id)).filter(Boolean);
     fireMouse(control);
     if (control !== el) fireMouse(el);
     await sleep(350);
     // Options = what newly appeared after the click (works whatever the menu's markup), plus known option markup.
     const collect = () => {
       const fresh = visibleMenuItems().filter((o) => !before.has(o));
-      const known = visibleOptions();
+      const menus = sensitive ? linkedMenus() : [];
+      const known = visibleOptions().filter((option) => !sensitive || !before.has(option) || control.contains(option) || menus.some((menu) => menu.contains(option)));
       const all = [...new Set(known.concat(fresh))];
       // Prefer the innermost element for each text (li > a > span all carry the same text).
       return all.filter((o) => !all.some((x) => x !== o && o.contains(x) && JC.dom.clean(x.innerText) === JC.dom.clean(o.innerText)));
@@ -664,7 +693,7 @@
     if (i < 0) i = chooseFrom(texts(), desiredList, key);
     if (i < 0 && canSearch()) {
       // Search geographic categories and gender synonyms when a picker shows only filtered results.
-      const semanticChoice = ['region', 'country', 'preferredRegion', 'originRegion', 'gender'].includes(key);
+      const semanticChoice = ['region', 'country', 'preferredRegion', 'originRegion', 'gender', 'race', 'sexualOrientation'].includes(key);
       const searchTerms = desiredList.slice(1, semanticChoice ? 7 : 3);
       if (key === 'region' && userState && desiredList[0] === userCountry) searchTerms.push(userState);
       for (const d of searchTerms) {

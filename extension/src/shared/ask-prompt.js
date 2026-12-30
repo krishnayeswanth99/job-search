@@ -13,7 +13,7 @@
 
   const SKIP_TYPES = new Set(['file', 'password', 'hidden']);
   const NEVER_ASK = new Set(['consent', 'transgender', 'gender', 'race', 'hispanicLatino', 'veteran', 'disability', 'sexualOrientation', 'pronouns', 'sexAtBirth', 'legalSex', 'identityQuestion', 'originRegion']);
-  const isIdentityField = (key, label) => NEVER_ASK.has(key) || (JC.rules && JC.rules.isIdentityField(key, label));
+  const isIdentityField = (key, label, options) => NEVER_ASK.has(key) || (JC.rules && (JC.rules.isIdentityField(key, label) || (options && /\b(identify|identity|describ\w*|background|category|demographic|select one|choose one)\b/i.test(label || '') && JC.rules.identityOptionKind(options))));
 
   // Custom dropdowns that could not be matched report the options they showed ("options seen: a | b").
   const seenOptions = (f) => {
@@ -24,7 +24,7 @@
   function questionsFrom(fields) {
     return (fields || [])
       .map((f) => (f && (!f.options || !f.options.length) && seenOptions(f).length ? Object.assign({}, f, { options: seenOptions(f) }) : f))
-      .filter((f) => f && f.ref && !f.hasValue && !SKIP_TYPES.has(f.type) && !isIdentityField(f.profileKey, f.label) && (f.label || '').trim().length >= 3)
+      .filter((f) => f && f.ref && !f.hasValue && !SKIP_TYPES.has(f.type) && !isIdentityField(f.profileKey, f.label, f.options) && (f.label || '').trim().length >= 3)
       .filter((f) => f.required || !f.profileKey || f.profileKey === 'desiredPay' || f.profileKey === 'currentPay')
       .map((f) => ({ id: f.ref, label: f.label.trim().slice(0, 400), type: f.type, required: !!f.required, options: (f.options || []).filter(Boolean).slice(0, 40), maxLength: f.maxLength || undefined }));
   }

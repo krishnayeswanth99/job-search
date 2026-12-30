@@ -84,3 +84,16 @@ test('previous answers transfer across equivalent questions without crossing int
   assert.equal(matchSavedAnswer('Region of residence', [...answers, { question: 'Current region', answer: 'East Asia' }], { profileKey: 'region' }), null);
   assert.equal(mergeAnswers([], [{ question: 'Region of origin', answer: 'South Asia' }, { question: 'Region', answer: 'South Asian', profileKey: 'race' }], {}).added, 0);
 });
+
+test('self-identification reuses explicit previous answers only for the same categorical intent', () => {
+  const answers = [
+    { question: 'What is your race or ethnicity?', answer: 'Black or African American' },
+    { question: 'What is your sexual orientation?', answer: 'Heterosexual' },
+  ];
+  assert.equal(matchSavedAnswer('Race / Ethnicity', answers, { profileKey: 'race' }), 'Black or African American');
+  assert.equal(matchSavedAnswer('Sexuality', answers, { profileKey: 'sexualOrientation' }), 'Heterosexual');
+  assert.equal(matchSavedAnswer('Do you identify as LGBTQ+?', answers, { profileKey: 'identityQuestion' }), null);
+  assert.equal(matchSavedAnswer('Are you Hispanic or Latino?', answers, { profileKey: 'hispanicLatino' }), null);
+  assert.equal(matchSavedAnswer('Sexuality', [...answers, { question: 'Sexual preference', answer: 'Bisexual' }], { profileKey: 'sexualOrientation' }), null);
+  assert.equal(matchSavedAnswer('Sexuality', [{ question: 'Sexual orientation', answer: 'Straight', source: 'remembered' }], { profileKey: 'sexualOrientation' }), null);
+});

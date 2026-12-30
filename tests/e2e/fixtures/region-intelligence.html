@@ -4,14 +4,15 @@
   <label>First name <input name="first_name" required></label>
   <label>Last name <input name="last_name" required></label>
   <label>Email <input type="email" name="email" required></label>
-  <label>Region <select id="region" required><option value="">Select</option><option>Asia</option><option>South Asia</option><option>South East Asia</option></select></label>
-  <label>Geographic region <select id="continent" required><option value="">Select</option><option>Asia</option><option>Europe</option></select></label>
+  <label>Region <select id="region" required><option value="">Select</option><option>Asia</option><option>South Asia</option><option>South East Asia</option><option>Western Europe</option><option>South America</option><option>East Africa</option><option>North America</option><option>Oceania</option></select></label>
+  <label>Geographic region <select id="continent" required><option value="">Select</option><option>Asia</option><option>Europe</option><option>Africa</option><option>Americas</option><option>Oceania</option></select></label>
   <label>Current region <select id="wrong-region" required><option value="">Select</option><option>South East Asia</option><option>East Asia</option></select></label>
   <label>State/Region <select id="state" required><option value="">Select</option><option>Telangana</option><option>Karnataka</option></select></label>
-  <label>Country/Region of residence <select id="country" required><option value="">Select</option><option>India</option><option>Singapore</option></select></label>
+  <label>Country/Region of residence <select id="country" required><option value="">Select</option><option>India</option><option>Singapore</option><option>Germany</option><option>Brazil</option><option>Canada</option><option>Kenya</option><option>New Zealand</option><option>United States</option></select></label>
+  <label>Region <select id="subdivision"><option value="">Select</option><option>Georgia</option><option>Texas</option></select></label>
   <label>Preferred region <select id="preference" required><option value="">Select</option><option>East Asia</option><option>South Asia</option></select></label>
   <div><label id="region-label">Region of residence</label><button type="button" aria-haspopup="listbox" aria-labelledby="region-label" id="custom-region">Select One</button><div id="menu"></div></div>
-  <label>Gender <select id="gender" required><option value="">Select</option><option>Transgender man</option><option>Woman</option><option>Man</option></select></label>
+  <label>Gender <select id="gender" required><option value="">Select</option><option>Transgender man</option><option>Woman</option><option>Man</option><option>Non-binary</option></select></label>
   <fieldset><legend>Gender identity</legend><label><input type="radio" name="gender_identity" value="woman">Woman</label><label><input type="radio" name="gender_identity" value="man">Man</label></fieldset>
   <label>Sex assigned at birth <select id="birth-sex" required><option value="">Select</option><option>Male</option><option>Female</option><option>Prefer not to answer</option></select></label>
   <label>Ethnicity <select id="ethnicity" required><option value="">Select</option><option>Asian</option><option>White</option><option>Prefer not to answer</option></select></label>
@@ -21,7 +22,7 @@
 <script>
   document.getElementById('custom-region').addEventListener('click', () => {
     const menu = document.getElementById('menu');
-    menu.innerHTML = '<ul role="listbox"><li role="option">Asia</li><li role="option">South Asia</li><li role="option">South East Asia</li></ul>';
+    menu.innerHTML = '<ul role="listbox"><li role="option">Asia</li><li role="option">South Asia</li><li role="option">South East Asia</li><li role="option">Europe / Africa</li><li role="option">South America</li><li role="option">US &amp; Canada</li><li role="option">Australia / New Zealand</li></ul>';
     menu.querySelectorAll('[role="option"]').forEach((option) => option.addEventListener('click', () => {
       document.getElementById('custom-region').textContent = option.textContent;
       menu.textContent = '';

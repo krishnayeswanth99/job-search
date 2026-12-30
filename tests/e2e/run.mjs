@@ -208,6 +208,32 @@ try {
       await ext.evaluate((s) => chrome.storage.local.set({ profile: s.profile, settings: s.settings || {} }), saved);
     }
   });
+  await check('region intelligence: the same form adapts to profiles from around the world', async () => {
+    const saved = await ext.evaluate(() => chrome.storage.local.get(['profile', 'settings']));
+    const cases = [
+      ['DEU', 'Berlin', 'Female', 'Western Europe', 'Europe', 'Germany', 'Europe / Africa', 'Woman', ''],
+      ['BRA', 'São Paulo', 'Nonbinary', 'South America', 'Americas', 'Brazil', 'South America', 'Non-binary', ''],
+      ['USA', 'Georgia', 'Male', 'North America', 'Americas', 'United States', 'US & Canada', 'Man', 'Georgia'],
+      ['NZL', 'Auckland', 'Female', 'Oceania', 'Oceania', 'New Zealand', 'Australia / New Zealand', 'Woman', ''],
+    ];
+    try {
+      for (const [country, state, gender, region, continent, countryLabel, customRegion, genderLabel, subdivision] of cases) {
+        await ext.evaluate(async ({ s, country, state, gender }) => {
+          const profile = globalThis.JC.normalizeProfile({ ...s.profile, personal: { ...s.profile.personal, country, state }, eeo: { gender }, answers: [] });
+          await chrome.storage.local.set({ profile, settings: { ...s.settings, aiCheck: false, aiAnswer: false, autoNext: false } });
+        }, { s: saved, country, state, gender });
+        const p = await open('https://job-boards.greenhouse.io/acme/jobs/region-intelligence');
+        const result = await bridge(p, () => window.jobCopilot.autofill());
+        assert.equal(result.ok, true, country);
+        const actual = await p.evaluate(() => ['region', 'continent', 'country', 'gender', 'subdivision'].map((id) => document.getElementById(id).value));
+        assert.deepEqual(actual, [region, continent, countryLabel, genderLabel, subdivision], country);
+        assert.equal(await p.textContent('#custom-region'), customRegion, country);
+        await p.close();
+      }
+    } finally {
+      await ext.evaluate((s) => chrome.storage.local.set({ profile: s.profile, settings: s.settings || {} }), saved);
+    }
+  });
   await check('bridge: detect greenhouse application', async () => {
     const d = await bridge(gh, () => window.jobCopilot.detect());
     assert.equal(d.portal, 'greenhouse');

@@ -216,10 +216,11 @@
     const q = norm(text);
     if (!CHOICE_TYPES.includes(type) && q.length > LONG_LABEL) return null;
     const region = /\bregion\b/.test(q);
-    const geographicOptions = CHOICE_TYPES.includes(type) && optionsText.split('|').some((s) => !!canonicalRegion(s));
+    if (!region && !/\b(country|location|residence|based|located)\b/.test(q)) return null;
+    const geographicOptions = CHOICE_TYPES.includes(type) && optionsText.split('|').some(isGeographicCategory);
     if (!region && !(geographicOptions && /\b(country|location|residence|based|located)\b/.test(q))) return null;
-    if (CHOICE_TYPES.includes(type) && /\b(african american|caucasian|hispanic|ethnicity)\b/.test(optionsText)) return 'race';
-    const geographicLabels = optionsText.split('|').map((s) => s.trim()).filter((s) => canonicalRegion(s));
+    if (CHOICE_TYPES.includes(type) && /\b(african american|caucasian|hispanic|ethnicity)\b/.test(norm(optionsText))) return 'race';
+    const geographicLabels = optionsText.split('|').map(norm).filter((s) => canonicalRegion(s));
     if (geographicLabels.length && geographicLabels.every((s) => /\b(asian|african|european|american|middle eastern)$/.test(s)) && !/\b(residence|located|based|live|current)\b/.test(q)) return 'race';
     if (/\b(origin|birth|ancestry|heritage|nationality|citizenship)\b/.test(q)) return 'originRegion';
     if (/\b(preferred|preference|desired|interested|apply|applying|relocat\w*|job|role|office)\b/.test(q)) return 'preferredRegion';
@@ -502,7 +503,7 @@
 
     const ac = String(f.autocomplete || '').toLowerCase().split(/\s+/).pop();
     const label = norm(f.label);
-    if (ac && AUTOCOMPLETE[ac] && type !== 'file' && !identityKey(label) && !regionFieldKey(label, ot, type)) return { key: AUTOCOMPLETE[ac], confidence: 0.95, via: 'autocomplete' };
+    if (ac && AUTOCOMPLETE[ac] && type !== 'file' && !identityKey(label) && !regionFieldKey(label, String(f.optionsText || ''), type)) return { key: AUTOCOMPLETE[ac], confidence: 0.95, via: 'autocomplete' };
     const attrs = [f.name, f.id, f.automationId, f.placeholder, f.ariaLabel].map(humanize).filter(Boolean);
 
     // One box of a split date (Workday's Month / Day / Year spin boxes). Only today's date (a
@@ -536,7 +537,7 @@
         if (genderOptions && (identity === 'identityQuestion' || (!identity && /\bidentify\b/.test(c.text)))) identity = 'gender';
         if (identity === 'gender' && !genderOptions && /^(have|do|did|are|were|would|can)\b/.test(c.text) && ot.split('|').some((option) => /^(yes|no)$/.test(option.trim()))) identity = 'identityQuestion';
         if (identity) return { key: identity, confidence: c.weight, via };
-        const region = regionFieldKey(c.text, ot, type);
+        const region = regionFieldKey(c.text, String(f.optionsText || ''), type);
         if (region) return { key: region, confidence: c.weight, via };
       }
       for (const r of RULES) {
@@ -645,38 +646,34 @@
   // categories (APAC, EMEA, LATAM) are included only where the location is clearly covered.
   // https://unstats.un.org/unsd/methodology/m49/overview/
   const GEO_GROUPS = [
-    ['AF BD BT IN IR MV NP PK LK', 'south asia', 'asia'],
+    ['AF BD BT IN MV NP PK LK', 'south asia', 'asia', 'apac'],
+    ['IR', 'south asia', 'middle east', 'asia', 'mena', 'emea'],
     ['BN KH ID LA MY MM PH SG TH TL VN', 'southeast asia', 'asia', 'apac'],
     ['CN HK MO JP KP KR MN TW', 'east asia', 'asia', 'apac'],
     ['KZ KG TJ TM UZ', 'central asia', 'asia'],
-    ['AM AZ BH CY GE IQ IL JO KW LB OM PS QA SA SY TR AE YE', 'west asia', 'asia', 'emea'],
+    ['AM AZ CY GE', 'west asia', 'asia', 'emea'],
+    ['BH IQ IL JO KW LB OM PS QA SA SY TR AE YE', 'west asia', 'middle east', 'asia', 'mena', 'emea'],
     ['US CA BM GL PM', 'north america', 'americas'],
     ['BZ CR SV GT HN MX NI PA', 'central america', 'latin america', 'north america', 'americas'],
     ['AI AG AW BS BB BQ VG KY CU CW DM DO GD GP HT JM MQ MS PR BL KN LC MF SX VC TT TC VI', 'caribbean', 'latin america', 'north america', 'americas'],
-    ['AR BO BR CL CO EC FK GF GY PY PE SR UY VE GS', 'south america', 'latin america', 'americas'],
+    ['AR BO BR BV CL CO EC FK GF GY PY PE SR UY VE GS', 'south america', 'latin america', 'americas'],
     ['AX DK EE FI FO GG IS IE IM JE LV LT NO SJ SE GB', 'northern europe', 'europe', 'emea'],
     ['AT BE FR DE LI LU MC NL CH', 'western europe', 'europe', 'emea'],
     ['AL AD BA HR GI GR IT MT ME MK PT SM RS SI ES VA', 'southern europe', 'europe', 'emea'],
     ['BY BG CZ HU PL MD RO RU SK UA', 'eastern europe', 'europe', 'emea'],
-    ['DZ EG LY MA SD TN EH', 'north africa', 'africa', 'emea'],
-    ['BJ BF CV CI GM GH GN GW LR ML MR NE NG SH SN SL TG', 'west africa', 'africa', 'emea'],
-    ['AO CM CF TD CG CD GQ GA ST', 'central africa', 'africa', 'emea'],
-    ['BI KM DJ ER ET TF KE MG MW MU YT MZ RE RW SC SO SS TZ UG ZM ZW', 'east africa', 'africa', 'emea'],
-    ['BW SZ LS NA ZA', 'southern africa', 'africa', 'emea'],
+    ['DZ EG LY MA SD TN EH', 'north africa', 'africa', 'mena', 'emea'],
+    ['BJ BF CV CI GM GH GN GW LR ML MR NE NG SH SN SL TG', 'west africa', 'sub-saharan africa', 'africa', 'emea'],
+    ['AO CM CF TD CG CD GQ GA ST', 'central africa', 'sub-saharan africa', 'africa', 'emea'],
+    ['BI KM DJ ER ET TF IO KE MG MW MU YT MZ RE RW SC SO SS TZ UG ZM ZW', 'east africa', 'sub-saharan africa', 'africa', 'emea'],
+    ['BW SZ LS NA ZA', 'southern africa', 'sub-saharan africa', 'africa', 'emea'],
     ['AU NZ NF CX CC HM', 'australia and new zealand', 'oceania', 'apac'],
-    ['FJ NC PG SB VU', 'melanesia', 'oceania', 'apac'],
-    ['GU KI MH FM NR MP PW', 'micronesia', 'oceania', 'apac'],
-    ['AS CK PF NU PN WS TK TO TV WF', 'polynesia', 'oceania', 'apac'],
+    ['FJ NC PG SB VU', 'melanesia', 'pacific islands', 'oceania', 'apac'],
+    ['GU KI MH FM NR MP PW UM', 'micronesia', 'pacific islands', 'oceania', 'apac'],
+    ['AS CK PF NU PN WS TK TO TV WF', 'polynesia', 'pacific islands', 'oceania', 'apac'],
+    ['AQ', 'antarctica'],
   ];
   const COUNTRY_REGIONS = new Map();
   for (const [codes, ...regions] of GEO_GROUPS) for (const code of codes.split(' ')) COUNTRY_REGIONS.set(code, regions);
-  // South Asia usually falls under APAC; Iran is usually grouped with the Middle East instead.
-  for (const code of 'AF BD BT IN MV NP PK LK'.split(' ')) COUNTRY_REGIONS.set(code, ['south asia', 'asia', 'apac']);
-  for (const code of 'BH IR IQ IL JO KW LB OM PS QA SA SY TR AE YE'.split(' ')) {
-    const regions = COUNTRY_REGIONS.get(code) || [];
-    COUNTRY_REGIONS.set(code, [regions[0], 'middle east', 'asia', 'mena', 'emea']);
-  }
-  for (const code of 'DZ EG LY MA SD TN EH'.split(' ')) COUNTRY_REGIONS.set(code, ['north africa', 'africa', 'mena', 'emea']);
   const REGION_ALIASES = {
     'south asia': ['Southern Asia', 'South Asia', 'South Asian'],
     'southeast asia': ['Southeast Asia', 'South East Asia', 'South-Eastern Asia', 'South East Asian', 'Southeast Asian', 'SEA'],
@@ -700,12 +697,15 @@
     'eastern europe': ['Eastern Europe', 'East Europe'],
     'western europe': ['Western Europe', 'West Europe'],
     africa: ['Africa', 'African'],
+    'sub-saharan africa': ['Sub-Saharan Africa', 'Sub Saharan Africa', 'SSA'],
     'north africa': ['Northern Africa', 'North Africa'],
     'east africa': ['Eastern Africa', 'East Africa'],
     'west africa': ['Western Africa', 'West Africa'],
     'central africa': ['Central Africa', 'Middle Africa'],
     'southern africa': ['Southern Africa'],
     oceania: ['Oceania', 'Oceania and Pacific'],
+    'pacific islands': ['Pacific Islands'],
+    antarctica: ['Antarctica'],
     'australia and new zealand': ['Australia and New Zealand', 'Australia & New Zealand', 'ANZ', 'Australasia'],
     melanesia: ['Melanesia'], micronesia: ['Micronesia'], polynesia: ['Polynesia'],
   };
@@ -724,39 +724,70 @@
     if (keys.length === 2 && keys.every(Boolean)) {
       if (regionParents(keys[0]).includes(keys[1])) return keys[0];
       if (regionParents(keys[1]).includes(keys[0])) return keys[1];
-      if (keys.includes('apac') && keys.includes('south asia')) return 'south asia';
     }
     return null;
   }
   function regionParents(region) {
-    const groups = GEO_GROUPS.filter((group) => group[1] === region);
-    if (region === 'south asia') return ['asia']; // Some countries are grouped differently by employers.
-    if (groups.length) return groups[0].slice(2);
-    if (region === 'middle east') return ['asia', 'mena', 'emea'];
-    if (region === 'latin america') return ['americas'];
-    return [];
+    const paths = [...COUNTRY_REGIONS.values()].filter((path) => path.includes(region));
+    if (!paths.length) return [];
+    return paths[0].slice(paths[0].indexOf(region) + 1).filter((parent) => paths.every((path) => path.includes(parent)));
   }
+  // ISO 3166-1 alpha-3 to alpha-2 codes (UN M49 table, plus Taiwan's ISO code).
+  const ISO3_COUNTRIES = {
+    AND: 'AD', ARE: 'AE', AFG: 'AF', ATG: 'AG', AIA: 'AI', ALB: 'AL', ARM: 'AM', AGO: 'AO', ATA: 'AQ',
+    ARG: 'AR', ASM: 'AS', AUT: 'AT', AUS: 'AU', ABW: 'AW', ALA: 'AX', AZE: 'AZ', BIH: 'BA', BRB: 'BB',
+    BGD: 'BD', BEL: 'BE', BFA: 'BF', BGR: 'BG', BHR: 'BH', BDI: 'BI', BEN: 'BJ', BLM: 'BL', BMU: 'BM',
+    BRN: 'BN', BOL: 'BO', BES: 'BQ', BRA: 'BR', BHS: 'BS', BTN: 'BT', BVT: 'BV', BWA: 'BW', BLR: 'BY',
+    BLZ: 'BZ', CAN: 'CA', CCK: 'CC', COD: 'CD', CAF: 'CF', COG: 'CG', CHE: 'CH', CIV: 'CI', COK: 'CK',
+    CHL: 'CL', CMR: 'CM', CHN: 'CN', COL: 'CO', CRI: 'CR', CUB: 'CU', CPV: 'CV', CUW: 'CW', CXR: 'CX',
+    CYP: 'CY', CZE: 'CZ', DEU: 'DE', DJI: 'DJ', DNK: 'DK', DMA: 'DM', DOM: 'DO', DZA: 'DZ', ECU: 'EC',
+    EST: 'EE', EGY: 'EG', ESH: 'EH', ERI: 'ER', ESP: 'ES', ETH: 'ET', FIN: 'FI', FJI: 'FJ', FLK: 'FK',
+    FSM: 'FM', FRO: 'FO', FRA: 'FR', GAB: 'GA', GBR: 'GB', GRD: 'GD', GEO: 'GE', GUF: 'GF', GGY: 'GG',
+    GHA: 'GH', GIB: 'GI', GRL: 'GL', GMB: 'GM', GIN: 'GN', GLP: 'GP', GNQ: 'GQ', GRC: 'GR', SGS: 'GS',
+    GTM: 'GT', GUM: 'GU', GNB: 'GW', GUY: 'GY', HKG: 'HK', HMD: 'HM', HND: 'HN', HRV: 'HR', HTI: 'HT',
+    HUN: 'HU', IDN: 'ID', IRL: 'IE', ISR: 'IL', IMN: 'IM', IND: 'IN', IOT: 'IO', IRQ: 'IQ', IRN: 'IR',
+    ISL: 'IS', ITA: 'IT', JEY: 'JE', JAM: 'JM', JOR: 'JO', JPN: 'JP', KEN: 'KE', KGZ: 'KG', KHM: 'KH',
+    KIR: 'KI', COM: 'KM', KNA: 'KN', PRK: 'KP', KOR: 'KR', KWT: 'KW', CYM: 'KY', KAZ: 'KZ', LAO: 'LA',
+    LBN: 'LB', LCA: 'LC', LIE: 'LI', LKA: 'LK', LBR: 'LR', LSO: 'LS', LTU: 'LT', LUX: 'LU', LVA: 'LV',
+    LBY: 'LY', MAR: 'MA', MCO: 'MC', MDA: 'MD', MNE: 'ME', MAF: 'MF', MDG: 'MG', MHL: 'MH', MKD: 'MK',
+    MLI: 'ML', MMR: 'MM', MNG: 'MN', MAC: 'MO', MNP: 'MP', MTQ: 'MQ', MRT: 'MR', MSR: 'MS', MLT: 'MT',
+    MUS: 'MU', MDV: 'MV', MWI: 'MW', MEX: 'MX', MYS: 'MY', MOZ: 'MZ', NAM: 'NA', NCL: 'NC', NER: 'NE',
+    NFK: 'NF', NGA: 'NG', NIC: 'NI', NLD: 'NL', NOR: 'NO', NPL: 'NP', NRU: 'NR', NIU: 'NU', NZL: 'NZ',
+    OMN: 'OM', PAN: 'PA', PER: 'PE', PYF: 'PF', PNG: 'PG', PHL: 'PH', PAK: 'PK', POL: 'PL', SPM: 'PM',
+    PCN: 'PN', PRI: 'PR', PSE: 'PS', PRT: 'PT', PLW: 'PW', PRY: 'PY', QAT: 'QA', REU: 'RE', ROU: 'RO',
+    SRB: 'RS', RUS: 'RU', RWA: 'RW', SAU: 'SA', SLB: 'SB', SYC: 'SC', SDN: 'SD', SWE: 'SE', SGP: 'SG',
+    SHN: 'SH', SVN: 'SI', SJM: 'SJ', SVK: 'SK', SLE: 'SL', SMR: 'SM', SEN: 'SN', SOM: 'SO', SUR: 'SR',
+    SSD: 'SS', STP: 'ST', SLV: 'SV', SXM: 'SX', SYR: 'SY', SWZ: 'SZ', TCA: 'TC', TCD: 'TD', ATF: 'TF',
+    TGO: 'TG', THA: 'TH', TJK: 'TJ', TKL: 'TK', TLS: 'TL', TKM: 'TM', TUN: 'TN', TON: 'TO', TUR: 'TR',
+    TTO: 'TT', TUV: 'TV', TWN: 'TW', TZA: 'TZ', UKR: 'UA', UGA: 'UG', UMI: 'UM', USA: 'US', URY: 'UY',
+    UZB: 'UZ', VAT: 'VA', VCT: 'VC', VEN: 'VE', VGB: 'VG', VIR: 'VI', VNM: 'VN', VUT: 'VU', WLF: 'WF',
+    WSM: 'WS', YEM: 'YE', MYT: 'YT', ZAF: 'ZA', ZMB: 'ZM', ZWE: 'ZW',
+  };
   const COUNTRY_NAME_ALIASES = {
-    usa: 'US', us: 'US', 'u s': 'US', 'u s a': 'US', 'united states of america': 'US', america: 'US',
-    uk: 'GB', gbr: 'GB', 'u k': 'GB', 'great britain': 'GB', britain: 'GB', england: 'GB', scotland: 'GB', wales: 'GB',
-    ind: 'IN', bharat: 'IN', uae: 'AE', 'united arab emirates': 'AE', 'republic of korea': 'KR', 'korea republic of': 'KR',
+    'u s': 'US', 'u s a': 'US', 'united states of america': 'US', america: 'US',
+    uk: 'GB', 'u k': 'GB', 'great britain': 'GB', britain: 'GB', england: 'GB', scotland: 'GB', wales: 'GB',
+    bharat: 'IN', uae: 'AE', 'united arab emirates': 'AE', 'republic of korea': 'KR', 'korea republic of': 'KR',
     'viet nam': 'VN', 'russian federation': 'RU', 'czech republic': 'CZ', 'islamic republic of iran': 'IR',
     'united republic of tanzania': 'TZ', 'the philippines': 'PH', 'sri lanka': 'LK', 'hong kong sar': 'HK',
     'taiwan province of china': 'TW', 'people s republic of china': 'CN', 'republic of china': 'TW',
-    can: 'CA', aus: 'AU', pak: 'PK', bgd: 'BD', chn: 'CN', jpn: 'JP', kor: 'KR', sgp: 'SG', npl: 'NP',
   };
   let countryNames;
   function countryCode(value) {
     const text = semanticText(value);
     if (!text) return null;
-    if (COUNTRY_REGIONS.has(text.toUpperCase())) return text.toUpperCase();
+    const code = text.toUpperCase();
+    if (COUNTRY_REGIONS.has(code)) return code;
+    if (Object.hasOwn(ISO3_COUNTRIES, code)) return ISO3_COUNTRIES[code];
     if (Object.hasOwn(COUNTRY_NAME_ALIASES, text)) return COUNTRY_NAME_ALIASES[text];
     if (!countryNames) {
       countryNames = new Map();
-      const names = new Intl.DisplayNames(['en'], { type: 'region', fallback: 'none' });
-      for (const code of COUNTRY_REGIONS.keys()) {
-        const name = names.of(code);
-        if (name) countryNames.set(semanticText(name), code);
+      const locales = [...new Set(['en', ...((root.navigator && root.navigator.languages) || [])])];
+      for (const locale of locales) {
+        const names = new Intl.DisplayNames(locale, { type: 'region', fallback: 'none' });
+        for (const code of COUNTRY_REGIONS.keys()) {
+          const name = names.of(code);
+          if (name && !countryNames.has(semanticText(name))) countryNames.set(semanticText(name), code);
+        }
       }
     }
     if (countryNames.has(text)) return countryNames.get(text);
@@ -779,21 +810,81 @@
     const path = regionPath(value);
     return [...new Set([String(value || ''), ...path, ...path.flatMap((region) => REGION_ALIASES[region] || [])])].filter(Boolean);
   }
+  const REGION_ADJECTIVE = /\b(asian|african|european|american|middle eastern)$/;
+
+  function countriesInRegion(region) {
+    return [...COUNTRY_REGIONS].filter(([, path]) => path.includes(region)).map(([code]) => code);
+  }
+
+  /** The countries described by a country, region, or an explicitly combined geographic label. */
+  function geographicSet(value) {
+    const text = String(value || '').trim();
+    const simple = (label) => {
+      if (REGION_ADJECTIVE.test(semanticText(label))) return [];
+      const region = canonicalRegion(label);
+      if (region) return countriesInRegion(region);
+      const code = countryCode(label);
+      return code ? [code] : [];
+    };
+    const exact = simple(text);
+    if (exact.length) return new Set(exact);
+    // Parentheses qualify the preceding label ("APAC (South Asia)" is their intersection).
+    const qualified = text.match(/^(.+?)\s*\(([^()]+)\)$/);
+    if (qualified) {
+      const parent = new Set(simple(qualified[1]));
+      return new Set(simple(qualified[2]).filter((code) => parent.has(code)));
+    }
+    // A group can name several countries or regions. Every part must be recognized, so text
+    // such as "Europe except UK" or an employer-specific territory is left for the applicant.
+    const parts = text.split(/\s*(?:[/&+,]|\band\b)\s*/i);
+    if (parts.length < 2) return new Set();
+    const members = parts.map(simple);
+    return members.every((group) => group.length) ? new Set(members.flat()) : new Set();
+  }
+
+  function isGeographicCategory(label) {
+    return !!canonicalRegion(label) || geographicSet(label).size > 1;
+  }
+
   function hasGeographicOptions(options) {
-    return (options || []).some((o) => !!(canonicalRegion(o.text) || countryCode(o.text)));
+    const labels = (options || []).map((o) => String(o.text || '').trim()).filter((s) => s && !PLACEHOLDER.test(norm(s)) && !/^(other|none|not applicable|n\/?a)$/i.test(s));
+    return labels.some(isGeographicCategory) || (labels.length > 0 && labels.every((label) => !!countryCode(label)));
   }
 
   /** Exact country first, then the most specific applicable geographic category. */
   function chooseRegionOption(opts, desired) {
     const code = countryCode(desired);
+    const labelOf = (o) => o.raw || o.t || o.v;
+    const broadList = opts.some((o) => canonicalRegion(labelOf(o)) && !countryCode(labelOf(o)));
     if (code) {
-      const exact = opts.find((o) => countryCode(o.raw || o.t) === code || (!o.t && countryCode(o.v) === code));
+      const exact = opts.find((o) => !(broadList && canonicalRegion(labelOf(o))) && countryCode(labelOf(o)) === code);
       if (exact) return exact.i;
     }
+    const desiredCountries = code ? new Set([code]) : geographicSet(desired);
+    let best = null;
+    let bestSize = Infinity;
+    // Prefer the established hierarchy on ties, then compare fully understood group labels.
     for (const region of regionPath(desired)) {
-      const match = opts.find((o) => !/\b(asian|african|european|american|middle eastern)$/.test(semanticText(o.t)) && canonicalRegion(o.raw || o.t || o.v) === region);
-      if (match) return match.i;
+      const match = opts.find((o) => !REGION_ADJECTIVE.test(semanticText(o.t)) && canonicalRegion(labelOf(o)) === region);
+      if (match) {
+        best = match;
+        bestSize = countriesInRegion(region).length;
+        break;
+      }
     }
+    const hierarchyMatch = !!best;
+    if (desiredCountries.size) {
+      for (const option of opts) {
+        const label = labelOf(option);
+        if (hierarchyMatch && canonicalRegion(label)) continue;
+        const members = geographicSet(label);
+        if (members.size && members.size < bestSize && [...desiredCountries].every((country) => members.has(country))) {
+          best = option;
+          bestSize = members.size;
+        }
+      }
+    }
+    if (best) return best.i;
     const exact = opts.find((o) => semanticText(o.t || o.v) === semanticText(desired));
     return exact ? exact.i : -1;
   }
@@ -1158,7 +1249,7 @@
     }
   }
 
-  JC.rules = { yearsAnswer, yearsDetail, mergedMonths, parseLanguages, levelCandidates, degreeCandidates, formerEmployerOf, formerEmployerAnswer, choosePhoneCode, dialCode, evidenceAnswer, experienceTerms, chooseResumeSource, sameValue, timeZoneCandidates, classifyField, valueForKey, chooseOption, matchSavedAnswer, relevantSavedAnswers, mergeAnswers, isCompanySpecific, looksSensitive, NEVER_REMEMBER, humanize, norm, payPeriod, amounts, parseAmount, toNumberValue, emptyReason, LONG_LABEL, identityKey, isIdentityField, regionPath, canonicalRegion, regionSearchTerms, hasGeographicOptions, genderCandidates, countryCode };
+  JC.rules = { yearsAnswer, yearsDetail, mergedMonths, parseLanguages, levelCandidates, degreeCandidates, formerEmployerOf, formerEmployerAnswer, choosePhoneCode, dialCode, evidenceAnswer, experienceTerms, chooseResumeSource, sameValue, timeZoneCandidates, classifyField, valueForKey, chooseOption, matchSavedAnswer, relevantSavedAnswers, mergeAnswers, isCompanySpecific, looksSensitive, NEVER_REMEMBER, humanize, norm, payPeriod, amounts, parseAmount, toNumberValue, emptyReason, LONG_LABEL, identityKey, isIdentityField, regionPath, canonicalRegion, regionSearchTerms, hasGeographicOptions, isGeographicCategory, genderCandidates, countryCode };
 
   if (typeof module !== 'undefined' && module.exports) module.exports = JC;
 })(typeof globalThis !== 'undefined' ? globalThis : self);

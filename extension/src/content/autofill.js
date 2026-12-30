@@ -100,16 +100,18 @@
   let userState = '';
   function chooseFrom(opts, desiredList, key) {
     if (key === 'phoneCountryCode') return R.choosePhoneCode(opts, desiredList[0], userCountry);
-    if (key === 'location' && userCountry && opts.some((o) => R.canonicalRegion(o.text))) return R.chooseOption(opts, userCountry, 'region');
+    if (key === 'location' && userCountry && opts.some((o) => R.isGeographicCategory(o.text))) return R.chooseOption(opts, userCountry, 'region');
+    // A generic address-region label may be a state/province list. Use the saved state when
+    // the available choices indicate an address subdivision, including ambiguous country names.
+    if (key === 'region' && userState && desiredList[0] === userCountry && !R.hasGeographicOptions(opts)) {
+      const state = opts.findIndex((o) => R.sameValue('state', o.text, userState) || R.sameValue('state', o.value, userState));
+      if (state >= 0) return state;
+    }
     // Semantic aliases can search a picker, but the original value decides which option is valid.
     const semanticChoice = ['region', 'country', 'preferredRegion', 'originRegion', 'regionQuestion', 'gender'].includes(key);
     for (const d of semanticChoice ? desiredList.slice(0, 1) : desiredList) {
       const i = R.chooseOption(opts, d, key);
       if (i >= 0) return i;
-    }
-    // Some address forms simply call the state/province control "Region".
-    if (key === 'region' && userState && !R.hasGeographicOptions(opts) && desiredList[0] === userCountry) {
-      return opts.findIndex((o) => R.sameValue('state', o.text, userState) || R.sameValue('state', o.value, userState));
     }
     return -1;
   }

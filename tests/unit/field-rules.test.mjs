@@ -365,3 +365,35 @@ test('identity choices use explicit synonyms and keep distinct questions separat
   assert.equal(key({ label: 'Gender as listed on your passport', type: 'select' }), 'legalSex');
   assert.equal(key({ label: 'Gender identity', autocomplete: 'country-name', type: 'select' }), 'gender');
 });
+
+test('geography matches a global range of countries, ISO codes, and combined choices', () => {
+  const choose = (country, ...labels) => {
+    const index = chooseOption(labels.map((text) => ({ text, value: text })), country, 'region');
+    return index < 0 ? null : labels[index];
+  };
+  const cases = [
+    ['DEU', 'Western Europe', 'Europe', 'Western Europe', 'East Asia'],
+    ['BRA', 'South America', 'LATAM', 'North America', 'South America'],
+    ['KEN', 'East Africa', 'Africa', 'West Africa', 'East Africa'],
+    ['NZL', 'Oceania', 'APAC', 'Africa', 'Oceania'],
+    ['MEX', 'LATAM', 'EMEA', 'LATAM', 'APAC'],
+    ['KAZ', 'Central Asia', 'Southeast Asia', 'Central Asia', 'Europe'],
+    ['EGY', 'MENA', 'APAC', 'MENA', 'North America'],
+    ['Canada', 'US & Canada', 'North America', 'US & Canada', 'EMEA'],
+    ['France', 'Europe / Africa', 'Europe / Africa', 'Asia / Oceania'],
+    ['New Zealand', 'Australia / New Zealand', 'Asia', 'Australia / New Zealand'],
+    ['Fiji', 'Pacific Islands', 'Pacific Islands', 'Australia / New Zealand'],
+    ['Namibia', 'EMEA', 'APAC', 'NAM', 'EMEA'],
+    ['Canada', 'NAM', 'APAC', 'NAM', 'EMEA'],
+    ['France', null, 'Europe except France', 'Asia / Oceania'],
+    ['Canada', null, 'US & Mexico', 'EMEA'],
+    ['Antarctica', 'Antarctica', 'South America', 'Antarctica'],
+  ];
+  for (const [country, expected, ...options] of cases) assert.equal(choose(country, ...options), expected, country);
+  assert.equal(JC.rules.countryCode('DEU'), 'DE');
+  assert.equal(JC.rules.countryCode('IOT'), 'IO');
+  assert.equal(JC.rules.countryCode('UMI'), 'UM');
+  assert.equal(JC.rules.countryCode('BVT'), 'BV');
+  assert.equal(JC.rules.hasGeographicOptions([{ text: 'Georgia' }, { text: 'Texas' }]), false);
+  assert.equal(key({ label: 'Where are you based?', type: 'select', optionsText: 'Europe / Africa | Asia / Oceania' }), 'region');
+});

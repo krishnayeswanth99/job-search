@@ -116,6 +116,7 @@
   function scan() {
     const out = [];
     const groups = new Map(); // radio/checkbox groups keyed by name
+    const sectionHeadings = JC.sections?.headings();
 
     // An open modal with form fields (ZipRecruiter 1-Click Apply, LinkedIn Easy Apply, Indeed…):
     // only its fields count, never the page behind it.
@@ -157,13 +158,17 @@
         }
       }
       if ((type === 'radio' || type === 'checkbox') && el.name) {
-        const g = groups.get(el.name + '|' + type);
+        const sectionKind = JC.sections?.kindOf(el, sectionHeadings);
+        const fieldContainer = sectionKind && el.closest('[data-automation-id^="formField"], fieldset, .field, .form-group, [role="radiogroup"]');
+        const repeatKey = JC.sections?.entryKeyOf(el) || (fieldContainer ? ref(fieldContainer) : '');
+        const groupKey = `${el.name}|${type}${repeatKey ? '|' + repeatKey : ''}`;
+        const g = groups.get(groupKey);
         if (g) {
           g.els.push(el);
           continue;
         }
         const entry = { type, tag: 'input', name: el.name, els: [el], el };
-        groups.set(el.name + '|' + type, entry);
+        groups.set(groupKey, entry);
         out.push(entry);
         continue;
       }

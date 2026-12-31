@@ -18,12 +18,12 @@
   const KIND_ID = [
     // The prefix must be followed by an entry number ("workExperience-53--", "experience[0]"), so a
     // form-wide prefix like Greenhouse's "job_application[first_name]" doesn't count.
-    ['exp', /^(work[-_ ]?experiences?|experiences?|employments?|employment[-_ ]?history|work[-_ ]?history|jobs?|positions?|previous[-_ ]?employers?)(?:[-_.]|\[)?\d+(?:\]|[-_.]|$)/i],
-    ['edu', /^(educations?|education[-_ ]?history|schools?|academics?)(?:[-_.]|\[)?\d+(?:\]|[-_.]|$)/i],
-    ['lang', /^(languages?|language[-_ ]?skills?)(?:[-_.]|\[)?\d+(?:\]|[-_.]|$)/i],
+    ['exp', /(?:^|[.\[_-])(work[-_ ]?experiences?|experiences?|employments?|employment[-_ ]?history|work[-_ ]?history|jobs?|positions?|previous[-_ ]?employers?)\]?(?:[-_.]|\[)?\d+(?:\]|[-_.]|$)/i],
+    ['edu', /(?:^|[.\[_-])(educations?|education[-_ ]?history|educational[-_ ]?history|schools?|academics?)\]?(?:[-_.]|\[)?\d+(?:\]|[-_.]|$)/i],
+    ['lang', /(?:^|[.\[_-])(languages?|language[-_ ]?skills?)\]?(?:[-_.]|\[)?\d+(?:\]|[-_.]|$)/i],
   ];
   const KIND_HEADING = [
-    ['exp', /^(work experience|experience|professional experience|employment( history)?|work history|previous employment|employment details|job history|positions? held)\b/i],
+    ['exp', /^(work experience|experience|professional experience|employment( history)?|work history|previous employment|employment details|job history|positions? held|previous jobs|past employment)\b|^(job|position|employer)$/i],
     ['edu', /^(education|educational (background|history)|academic (background|history|qualifications)|schools?|degrees?|qualifications)\b/i],
     ['lang', /^(languages?( spoken| skills| proficiency)?)\b/i],
   ];
@@ -63,9 +63,9 @@
   const PARTS = {
     exp: [
       ['current', /\b(i )?(currently|presently) (work|working|employed)\b|\bi work here\b|\bcurrent (job|role|position|employer)\b|\bstill (work|working)\b|\bto present\b/],
-      ['description', /\b(role )?description\b|\bresponsibilit|\bduties\b|\bsummary\b|\bachievements?\b|\baccomplishments?\b|\bwhat (did|do) you do\b/],
+      ['description', /\b(role |job |work )?description\b|\bresponsibilit|\bduties\b|\bsummary\b|\bachievements?\b|\baccomplishments?\b|\bwhat (did|do) you do\b/],
       ['title', /\b(job|position|role) title\b|\btitle\b|\bposition\b|\bdesignation\b|\brole\b/],
-      ['company', /\b(company|employer|organi[sz]ation|firm)( name)?\b/],
+      ['company', /\b(company|employer|organi[sz]ation|firm|business)( name)?\b/],
       ['location', /\blocation\b|\bcity\b|\bwhere\b/],
       ['start', /\b(start|from|began|begin)\b/],
       ['end', /\b(end|to|until|finish)\b/],
@@ -79,6 +79,7 @@
       ['fieldOfStudy', /\bfield of study\b|\bmajor\b|\bdiscipline\b|\barea of study\b|\bspeciali[sz]ation\b|\bconcentration\b/],
       ['degree', /\bdegree\b|\bqualification\b|\bdiploma\b|\blevel of education\b/],
       ['school', /\bschool\b|\buniversity\b|\bcollege\b|\binstitut|\bacademy\b/],
+      ['gpaScale', /\b(gpa|cgpa|grade)\s*(scale|out of|maximum)\b|\bgrading scale\b/],
       ['gpa', /\bgpa\b|\bgrade\b|\boverall result\b|\bcgpa\b|\bmarks\b|\bpercentage\b/],
       ['start', /\b(start|from|began|begin)\b/],
       ['end', /\b(end|to|until|graduat|completion|finish)\b/],
@@ -94,7 +95,9 @@
   function partOf(f, kind) {
     const label = humanize(f.label || '');
     const attrs = attrText(f.el);
-    const datePart = /\bmonth\b|\bmm\b/.test(label + ' ' + attrs) && /date ?section ?month|^month$|^mm$/.test(label || attrs) ? 'Month' : /date ?section ?year|^year$|^yyyy$/.test(label) || /date ?section ?year/.test(attrs) ? 'Year' : null;
+    const month = /\b(month|mm)\b/.test(label + ' ' + attrs);
+    const year = /\b(year|yyyy)\b/.test(label + ' ' + attrs);
+    const datePart = /date ?section ?month/.test(attrs) || (month && !year) ? 'Month' : /date ?section ?year/.test(attrs) || (year && !month) ? 'Year' : null;
     // Date boxes: start or end from the attributes ("workExperience-53--startDate-dateSectionMonth").
     if (datePart || /\bdate\b/.test(label + ' ' + attrs)) {
       if (/\b(start|from)\b/.test(attrs) || /\b(start|from)\b/.test(label)) return { part: 'start', datePart };
@@ -110,8 +113,9 @@
   /** The entry a field belongs to: Workday's number ("workExperience-53--"), or an index in the name. */
   function entryKeyOf(el) {
     for (const s of [el.id, el.name]) {
-      const m = String(s || '').match(/^[a-z_-]*?[-_[](\d+)(?:\]|--|[-_.])/i) || String(s || '').match(/[[_-](\d+)[\]_-]/);
-      if (m) return m[1];
+      const hit = KIND_ID.find(([, re]) => re.test(String(s || '')));
+      const m = hit && String(s).match(hit[1])?.[0].match(/\d+/);
+      if (m) return `${hit[0]}:${m[0]}`;
     }
     return null;
   }
@@ -119,7 +123,7 @@
   /** Blocks of a kind in page order: [{ fields: [{ f, part, datePart }] }]. */
   function groups(kind, fields) {
     const hs = headings();
-    const mine = fields.filter((f) => f.el && kindOf(f.el, hs) === kind);
+    const mine = fields.filter((f) => f.el && kindOf(f.el, hs) === kind).sort((a, b) => a.el === b.el ? 0 : a.el.compareDocumentPosition(b.el) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1);
     const out = [];
     const byKey = new Map();
     let cur = null;
@@ -140,14 +144,14 @@
     return out;
   }
 
-  const ADD_RE = /^(\+\s*)?add( another| more| new)?( (work )?experience| (a )?(job|position|employer|employment|role)| education| (a )?(school|degree|qualification)| (a )?language)?\s*\+?$/i;
+  const ADD_RE = /^(\+\s*)?add( another| more| new)?( (a |an )?(work experience|professional experience|experience|job|position|employer|employment( history)?|role|education( history)?|school|degree|qualification|language)( (entry|record|details))?)?\s*\+?$/i;
 
   /** The "Add" button of a section kind: its text names the kind, or the last heading before it does. */
   function addButton(kind) {
     const hs = headings();
-    const btns = [...document.querySelectorAll('button, [role="button"], a')].filter((b) => b.getClientRects().length && !b.disabled && ADD_RE.test(clean(b.innerText || b.getAttribute('aria-label'))));
+    const btns = [...document.querySelectorAll('button, [role="button"], a')].filter((b) => b.getClientRects().length && !b.disabled && b.getAttribute('aria-disabled') !== 'true' && ADD_RE.test(clean(b.getAttribute('aria-label') || b.innerText)));
     for (const b of btns) {
-      const t = clean(b.innerText || b.getAttribute('aria-label')).toLowerCase();
+      const t = clean(b.getAttribute('aria-label') || b.innerText).toLowerCase();
       if (/experience|job|position|employ|role/.test(t)) {
         if (kind === 'exp') return b;
         continue;
@@ -173,7 +177,7 @@
     if (!m) return null;
     const y = m[1];
     const mm = m[2] || '01';
-    if (datePart === 'Month') return f.type === 'select' ? MONTHS[Number(mm) - 1] : mm;
+    if (datePart === 'Month') return mm;
     if (datePart === 'Year') return y;
     if (f.el.type === 'month') return `${y}-${mm}`;
     if (f.el.type === 'date') return `${y}-${mm}-01`;
@@ -198,6 +202,9 @@
     if (part === 'start') return dateValue(item.start, f, datePart);
     if (part === 'end') return kind === 'exp' && item.current ? null : dateValue(item.end, f, datePart);
     if (part === 'current') return item.current ? 'yes' : 'no';
+    if (part === 'description') return item.description || item.details || null;
+    if (part === 'gpaScale') return String(item.gpa || '').split('/')[1]?.trim() || null;
+    if (part === 'gpa' && f.type === 'number') return String(item.gpa || '').split('/')[0].trim() || null;
     const v = item[part];
     return v === undefined || v === null || v === '' ? null : String(v);
   }
@@ -219,12 +226,14 @@
     const A = JC.autofill;
     const f = x.f;
     if (f.type === 'checkbox') {
+      if (A.wasTouched(f)) return false;
       const want = value === 'yes';
       if (f.el.checked !== want) f.el.click();
       return true;
     }
     if (f.hasValue) return false; // keep what's there
-    const choices = x.part === 'degree' ? JC.rules.degreeCandidates(value) : x.part === 'level' && kind === 'lang' ? JC.rules.levelCandidates(value) : [value];
+    if (f.els?.length > 1) return A.fillGroup(f, value);
+    const choices = x.datePart === 'Month' ? [...new Set([value, MONTHS[Number(value) - 1], MONTHS[Number(value) - 1]?.slice(0, 3), Number(value) ? String(Number(value)) : ''].filter(Boolean))] : x.part === 'degree' ? JC.rules.degreeCandidates(value) : x.part === 'level' && kind === 'lang' ? JC.rules.levelCandidates(value) : [value];
     if (!choices.length) return false;
     if (f.combobox || f.type === 'listbox') {
       const r = await A.fillCombobox(f.el, choices, null);
@@ -237,6 +246,30 @@
     return A.setText(f.el, value);
   }
 
+  /** Prefer the matching existing record, then an empty record. Do not mix distinct jobs or schools. */
+  function groupForItem(gs, item, kind, used) {
+    const anchors = kind === 'exp' ? ['company', 'title'] : kind === 'edu' ? ['school', 'degree'] : ['language'];
+    const identity = (g) => g.key || g.fields[0]?.f.ref;
+    let best = -1;
+    let bestScore = -1;
+    for (let index = 0; index < gs.length; index++) {
+      const g = gs[index];
+      if (used.has(identity(g))) continue;
+      let score = 0;
+      let conflict = false;
+      for (const x of g.fields.filter((field) => anchors.includes(field.part) && field.f.hasValue)) {
+        const actual = JC.rules.norm(x.f.listboxText || x.f.el.value || x.f.el.closest('[data-automation-id^="formField"]')?.querySelector('[data-automation-id="selectedItem"]')?.textContent || '');
+        const value = item[x.part];
+        if (!actual || !value) continue;
+        const choices = x.part === 'degree' ? JC.rules.degreeCandidates(value) : [value];
+        if (choices.some((candidate) => JC.rules.norm(candidate) === actual)) score++;
+        else conflict = true;
+      }
+      if (!conflict && score > bestScore) { best = index; bestScore = score; }
+    }
+    return best;
+  }
+
   /**
    * Fill the work experience and education sections from the profile.
    * Returns { filled: [{ label, section, entry }], needsInput: [...], added }.
@@ -247,55 +280,84 @@
     const needsInput = [];
     let added = 0;
     for (const kind of ['exp', 'edu', 'lang']) {
-      const items = itemsFor(kind, profile).slice(0, 8);
-      if (!items.length) continue;
+      const items = itemsFor(kind, profile);
       let gs = groups(kind, JC.fields.scan());
+      if (!items.length) {
+        for (const g of gs) for (const x of g.fields) if (x.f.required && !x.f.hasValue) needsInput.push(Object.assign(JC.fields.describe(x.f), { reason: `No ${kind === 'exp' ? 'employment' : kind === 'edu' ? 'education' : 'language'} entry in profile` }));
+        continue;
+      }
       // Add blocks until there is one per entry (Workday starts with none: just an "Add" button).
       const note = (step, extra) => JC.recorder && JC.recorder.note && JC.recorder.note(Object.assign({ step }, extra || {}));
       const name = { exp: 'work experience', edu: 'education', lang: 'languages' }[kind];
       const listed = kind === 'exp' ? (profile.experience || []).length : kind === 'edu' ? (profile.educationHistory || []).length : items.length;
       // A page without this kind of section (no blocks, no heading for it): nothing to say.
-      if (!gs.length && !headings().some((h) => h.kind === kind)) continue;
+      if (!gs.length && !headings().some((h) => h.kind === kind) && !addButton(kind)) continue;
       if (!listed && kind !== 'lang') note(`${name}: your profile has no ${kind === 'exp' ? 'work history' : 'school'} list, only the current one is used (upload your resume again in options, or add entries under "Work experience & education")`);
-      for (let tries = 0; gs.length < items.length && tries < items.length + 2; tries++) {
-        const b = addButton(kind);
-        if (!b) {
-          note(`${name}: ${items.length} in your profile, ${gs.length} on the page, and no "Add" button found for this section`);
-          break;
+      const used = new Set();
+      for (let i = 0; i < items.length; i++) {
+        gs = groups(kind, JC.fields.scan());
+        let blockIndex = groupForItem(gs, items[i], kind, used);
+        // Some forms only enable Add after the previous entry is complete. Fill each entry before adding the next.
+        if (blockIndex < 0) {
+          let b = addButton(kind);
+          for (let w = 0; !b && i > 0 && w < 4; w++) { await sleep(250); b = addButton(kind); }
+          if (!b) {
+            const reason = `${name}: ${items.length} in your profile, ${gs.length} on the page, and no available Add button`;
+            note(reason);
+            needsInput.push({ label: name, reason });
+            break;
+          }
+          const before = gs.length;
+          b.scrollIntoView({ block: 'center' });
+          b.click();
+          for (let w = 0; w < 16 && gs.length <= before; w++) {
+            await sleep(500);
+            gs = groups(kind, JC.fields.scan());
+          }
+          if (gs.length <= before) {
+            const reason = `${name}: clicked "${clean(b.innerText)}" but no new block appeared`;
+            note(reason);
+            needsInput.push({ label: name, reason });
+            break;
+          }
+          added++;
+          blockIndex = groupForItem(gs, items[i], kind, used);
+          if (blockIndex < 0) { needsInput.push({ label: name, reason: 'Could not identify a matching new history entry' }); break; }
         }
-        const before = gs.length;
-        b.scrollIntoView({ block: 'center' });
-        b.click();
-        added++;
-        // Workday can take a few seconds to render a new block.
-        for (let w = 0; w < 10 && gs.length <= before; w++) {
-          await sleep(500);
+        const blockId = gs[blockIndex].key || gs[blockIndex].fields[0]?.f.ref;
+        used.add(blockId);
+        // Re-scan after each field: degree choices and current-employment toggles can reveal or re-render fields.
+        const processed = new Set();
+        const signature = (x) => [x.part, x.datePart || '', x.f.el.id || humanize(x.f.label)].join('|');
+        const secName = { exp: 'work experience', edu: 'education', lang: 'language' }[kind];
+        for (let pass = 0; pass < 100; pass++) {
           gs = groups(kind, JC.fields.scan());
-        }
-        if (gs.length <= before) {
-          note(`${name}: clicked "${clean(b.innerText)}" but no new block appeared`);
-          break;
+          const block = gs.find((g) => (g.key || g.fields[0]?.f.ref) === blockId) || gs[blockIndex];
+          const order = (block?.fields || []).slice().sort((a, b) => (a.part === 'current' ? -1 : 0) - (b.part === 'current' ? -1 : 0));
+          const x = order.find((field) => !processed.has(signature(field)));
+          if (!x) break;
+          processed.add(signature(x));
+          const v = valueFor(kind, items[i], x.part, x.f, x.datePart);
+          const d = JC.fields.describe(x.f);
+          if (v === null) {
+            if (x.f.required && !x.f.hasValue && !(x.part === 'end' && items[i].current)) needsInput.push(Object.assign(d, { reason: `${secName} ${i + 1}: no ${x.part} in profile` }));
+            continue;
+          }
+          const ok = await fillField(x, v, kind).catch(() => false);
+          if (ok) {
+            filled.push({ label: d.label, selector: d.selector, section: secName, entry: i + 1, part: x.part, value: x.part === 'current' ? (v === 'yes' ? 'Yes' : 'No') : v });
+            if (x.part === 'current' || x.f.combobox || x.f.type === 'select') await sleep(150);
+          } else if (!x.f.hasValue) needsInput.push(Object.assign(d, { reason: `${secName} ${i + 1}: could not fill ${x.part}`, suggested: v }));
         }
       }
-      if (items.length) note(`${name}: ${items.length} in your profile, ${gs.length} block${gs.length === 1 ? '' : 's'} on the page`);
-      for (let i = 0; i < Math.min(items.length, gs.length); i++) {
-        // "Currently work here" first: it hides the end date on many forms.
-        const order = gs[i].fields.slice().sort((a, b) => (a.part === 'current' ? -1 : 0) - (b.part === 'current' ? -1 : 0));
-        for (const x of order) {
-          const v = valueFor(kind, items[i], x.part, x.f, x.datePart);
-          if (v === null) continue;
-          if (x.part !== 'current' && !x.f.el.isConnected) continue;
-          let ok = false;
-          try {
-            ok = await fillField(x, v, kind);
-          } catch (_) {
-            ok = false;
-          }
-          const d = JC.fields.describe(x.f);
-          const secName = { exp: 'work experience', edu: 'education', lang: 'language' }[kind];
-          if (ok) filled.push({ label: d.label, selector: d.selector, section: secName, entry: i + 1, part: x.part, value: x.part === 'current' ? (v === 'yes' ? 'Yes' : 'No') : v });
-          else if (!x.f.hasValue) needsInput.push(Object.assign(d, { reason: `${secName} ${i + 1}: could not fill ${x.part}`, suggested: v }));
-        }
+      note(`${name}: ${items.length} in your profile, ${gs.length} blocks on the page`);
+    }
+    const hs = headings();
+    for (const f of JC.fields.scan()) {
+      const kind = kindOf(f.el, hs);
+      if (kind && f.required && !f.hasValue && !partOf(f, kind) && f.type !== 'file') {
+        const d = JC.fields.describe(f);
+        if (!needsInput.some((entry) => entry.selector === d.selector)) needsInput.push(Object.assign(d, { reason: 'Unrecognized required history field' }));
       }
     }
     const skills = await fillSkills(profile, ctx);
@@ -375,5 +437,5 @@
     return !!(f && f.combobox && f.type !== 'listbox' && (/\bskills?\b/i.test(f.label || '') || /(^|[-_])skills?([-_]|$)/i.test((f.el && f.el.id) || '')) && !/\b(language|years|rate|level)\b/i.test(f.label || ''));
   }
 
-  JC.sections = { isSkillsBox, skillPlan, kindOf, headings, groups, partOf, addButton, fill, fillSkills, dateValue };
+  JC.sections = { isSkillsBox, skillPlan, kindOf, headings, groups, partOf, entryKeyOf, addButton, fill, fillSkills, dateValue };
 })(typeof globalThis !== 'undefined' ? globalThis : self);

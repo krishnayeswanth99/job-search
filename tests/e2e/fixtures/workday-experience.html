@@ -56,7 +56,11 @@
       <div data-automation-id="formField-roleDescription"><label for="${id}--roleDescription">Role Description</label><textarea id="${id}--roleDescription"></textarea></div>`;
     document.getElementById('we-list').appendChild(d);
     d.querySelectorAll('[role="spinbutton"]').forEach(spin);
-    document.getElementById('we-add').textContent = 'Add Another';
+    const add = document.getElementById('we-add');
+    add.textContent = 'Add Another';
+    // The next entry becomes available only after this entry has its title and employer.
+    add.disabled = true;
+    d.addEventListener('input', () => { add.disabled = !d.querySelector('[name="jobTitle"]').value || !d.querySelector('[name="companyName"]').value; });
   }
   const DEGREES = ['Select One', 'GED', 'High School', 'Associates', 'Bachelors', 'Masters', 'Doctorate'];
   // Languages (Workday): language, native box, and five proficiency dropdowns.
@@ -89,8 +93,12 @@
     d.innerHTML = `<h4>Education ${document.querySelectorAll('#ed-list > div').length + 1}</h4>
       <div data-automation-id="formField-schoolName"><label for="${id}--schoolName">School or University</label><input id="${id}--schoolName" name="schoolName"></div>
       <div data-automation-id="formField-degree"><label id="${id}-dl">Degree</label><button type="button" aria-haspopup="listbox" id="${id}--degree" aria-labelledby="${id}-dl">Select One</button><div class="pop"></div></div>
-      <div data-automation-id="formField-fieldOfStudy"><label for="${id}--fieldOfStudy">Field of Study</label><input id="${id}--fieldOfStudy" name="fieldOfStudy"></div>`;
+      <div data-automation-id="formField-fieldOfStudy"><label for="${id}--fieldOfStudy">Field of Study</label><input id="${id}--fieldOfStudy" name="fieldOfStudy"></div>
+      ${date(id + '--startDate', 'From')}${date(id + '--endDate', 'Graduation Date')}
+      <div data-automation-id="formField-gpa"><label for="${id}--gpa">GPA</label><input type="number" step="0.01" id="${id}--gpa"></div>
+      <div data-automation-id="formField-gpaScale"><label for="${id}--gpaScale">GPA Scale</label><input type="number" step="0.1" id="${id}--gpaScale"></div>`;
     document.getElementById('ed-list').appendChild(d);
+    d.querySelectorAll('[role="spinbutton"]').forEach(spin);
     const btn = d.querySelector('button');
     btn.addEventListener('click', () => {
       const pop = d.querySelector('.pop');

@@ -133,7 +133,7 @@
     stopResolve: () => call('stopResolve', {}, T),
     extractJob: () => call('extractJob', {}, T),
     scanForm: () => call('scanForm', {}, T),
-    autofill: (opts) => call('autofill', opts, 30000),
+    autofill: (opts) => call('autofill', opts, 180000),
     fillField: (opts) => call('fillField', opts, T),
     attachFile: (opts) => call('attachFile', opts, 30000),
     followApply: (opts) => call('followApply', opts, 25000),

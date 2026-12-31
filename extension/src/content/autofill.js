@@ -867,5 +867,5 @@
     return { ok: true };
   }
 
-  JC.autofill = { autofill, fillOne, attachFile, setValue, setText, fillSelect, fillCombobox, applyReview, wasTouched, isUneditedDraft };
+  JC.autofill = { autofill, fillOne, attachFile, setValue, setText, fillSelect, fillCombobox, fillGroup, applyReview, wasTouched, isUneditedDraft };
 })(typeof globalThis !== 'undefined' ? globalThis : self);

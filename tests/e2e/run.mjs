@@ -523,8 +523,9 @@ try {
       experience: [
         { title: 'Senior Data Scientist', company: 'Acme Robotics', location: 'London', start: '2022-03', end: '', current: true, description: '• Built forecasting models.' },
         { title: 'Data Analyst', company: 'Beta Corp', location: 'Leeds', start: '2019-07', end: '2022-02', current: false, description: '• Dashboards.' },
+        { title: 'Research Fellow', company: 'Gamma Lab', location: 'London', start: '2021-01', current: true, details: 'Built a research prototype.' },
       ],
-      educationHistory: [{ school: 'University of Oxford', degree: 'M.S.', fieldOfStudy: 'Statistics', start: '2017-09', end: '2019-06', gpa: '' }],
+      educationHistory: [{ school: 'University of Oxford', degree: 'M.S.', fieldOfStudy: 'Statistics', start: '2017-09', end: '2019-06', gpa: '3.8/4.0' }, { school: 'Example College', degree: 'B.S.', fieldOfStudy: 'Mathematics', start: '2013-09', end: '2017-06', gpa: '3.5/4.0' }],
     });
     await ext.evaluate(async (p) => chrome.storage.local.set({ profile: p }), prof);
     try {
@@ -536,9 +537,13 @@ try {
           titles: q('[id$="--jobTitle"]'),
           companies: q('[id$="--companyName"]'),
           current: q('[id$="--currentlyWorkHere"]'),
-          startMonth: q('[id$="--startDate-dateSectionMonth-input"]'),
-          startYear: q('[id$="--startDate-dateSectionYear-input"]'),
-          endYear: q('[id$="--endDate-dateSectionYear-input"]'),
+          startMonth: q('#we-list [id$="--startDate-dateSectionMonth-input"]'),
+          startYear: q('#we-list [id$="--startDate-dateSectionYear-input"]'),
+          endYear: q('#we-list [id$="--endDate-dateSectionYear-input"]'),
+          eduStart: q('#ed-list [id$="--startDate-dateSectionYear-input"]'),
+          eduEnd: q('#ed-list [id$="--endDate-dateSectionYear-input"]'),
+          gpa: q('#ed-list [id$="--gpa"]'),
+          gpaScale: q('#ed-list [id$="--gpaScale"]'),
           desc: q('[id$="--roleDescription"]'),
           schools: q('[id$="--schoolName"]'),
           degrees: q('[id$="--degree"]'),
@@ -551,21 +556,37 @@ try {
         };
       });
       const msg = JSON.stringify({ v, needsInput: r.needsInput });
-      assert.deepEqual(v.titles, ['Senior Data Scientist', 'Data Analyst'], msg);
-      assert.deepEqual(v.companies, ['Acme Robotics', 'Beta Corp'], msg);
-      assert.deepEqual(v.current, [true, false], msg);
-      assert.deepEqual(v.startMonth, ['03', '07'], msg);
-      assert.deepEqual(v.startYear, ['2022', '2019'], msg);
-      assert.deepEqual(v.endYear, ['', '2022'], msg);
+      assert.deepEqual(v.titles, ['Senior Data Scientist', 'Data Analyst', 'Research Fellow'], msg);
+      assert.deepEqual(v.companies, ['Acme Robotics', 'Beta Corp', 'Gamma Lab'], msg);
+      assert.deepEqual(v.current, [true, false, true], msg);
+      assert.deepEqual(v.startMonth, ['03', '07', '01'], msg);
+      assert.deepEqual(v.startYear, ['2022', '2019', '2021'], msg);
+      assert.deepEqual(v.endYear, ['', '2022', ''], msg);
       assert.match(v.desc[0], /forecasting/);
-      assert.deepEqual(v.schools, ['University of Oxford'], msg);
-      assert.deepEqual(v.degrees, ['Masters'], msg);
+      assert.match(v.desc[2], /research prototype/);
+      assert.deepEqual(v.eduStart, ['2017', '2013'], msg);
+      assert.deepEqual(v.eduEnd, ['2019', '2017'], msg);
+      assert.deepEqual(v.gpa, ['3.8', '3.5'], msg);
+      assert.deepEqual(v.gpaScale, ['4.0', '4.0'], msg);
+      assert.deepEqual(v.schools, ['University of Oxford', 'Example College'], msg);
+      assert.deepEqual(v.degrees, ['Masters', 'Bachelors'], msg);
       assert.deepEqual(v.langs, ['English', 'Spanish'], msg);
       assert.deepEqual(v.native, [true, false], msg);
       assert.deepEqual(v.levels, [Array(5).fill('5 - Fluent'), Array(5).fill('3 - Intermediate')], msg);
-      assert.deepEqual(v.fields, ['Statistics'], msg);
+      assert.deepEqual(v.fields, ['Statistics', 'Mathematics'], msg);
       assert.deepEqual(v.skills, ['Python (Programming Language)', 'SQL'], msg);
       assert.equal(v.web, '');
+      // A site may restore entries in a different order from the saved profile.
+      await p.evaluate(() => {
+        const list = document.getElementById('we-list');
+        list.prepend(list.children[1]);
+        list.firstElementChild.querySelector('textarea').value = '';
+      });
+      await bridge(p, () => window.jobCopilot.autofill());
+      assert.deepEqual(await p.locator('#we-list [name="companyName"]').evaluateAll(nodes => nodes.map(node => node.value)), ['Beta Corp', 'Acme Robotics', 'Gamma Lab']);
+      assert.match(await p.locator('#we-list textarea').first().inputValue(), /Dashboards/);
+      assert.equal(await p.locator('#ed-list > div').count(), 2);
+
     } finally {
       await ext.evaluate(async (p) => chrome.storage.local.set({ profile: p }), saved);
     }

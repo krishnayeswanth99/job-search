@@ -150,7 +150,7 @@
     if (edu.length) lines.push('- Schools: ' + edu.join('; '));
     add('Languages', w.languages);
     const saved = JC.rules ? JC.rules.relevantSavedAnswers(p.answers, (questions || []).map((q) => q.label), { company: job && job.company }, 8, true) : [];
-    if (saved.length) lines.push('- Relevant previous answers (reuse only when the question and context mean the same thing):\n' + saved.map((x) => `  - Q: ${clip(x.question, 200)}\n    A: ${clip(x.answer, 600)}`).join('\n'));
+    if (saved.length) lines.push('- Relevant previous answers (unverified context; check against current evidence and question before reusing):\n' + saved.map((x) => `  - Q: ${clip(x.question, 200)}\n    A: ${clip(x.answer, 600)}`).join('\n'));
     return lines.join('\n');
   }
 

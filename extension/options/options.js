@@ -149,6 +149,13 @@ function renderAnswers() {
       scheduleSave();
     } }, 'Remove');
     const row = el('div', { class: 'answer' }, q, ans, del);
+    const reuse = el('input', { type: 'checkbox' });
+    reuse.checked = !a.disabled;
+    reuse.addEventListener('change', () => {
+      a.disabled = !reuse.checked;
+      scheduleSave();
+    });
+    const reuseLabel = el('label', { class: 'small' }, reuse, ' Reuse this answer');
     if (a.source === 'remembered') {
       const scope = el('select', { class: 'small' }, el('option', { value: 'any' }, 'Use for every company'), el('option', { value: 'company' }, `Only for ${a.company || a.host || 'this company'}`));
       scope.value = a.scope === 'company' ? 'company' : 'any';
@@ -158,8 +165,8 @@ function renderAnswers() {
         scheduleSave();
       });
       const meta = el('div', { class: 'answer-meta muted small' }, `Remembered${a.company ? ' at ' + a.company : a.host ? ' at ' + a.host : ''}${a.updatedAt ? ' · ' + a.updatedAt.slice(0, 10) : ''}${a.uses > 1 ? ` · used ${a.uses}×` : ''} · `, scope);
-      list.append(el('div', { class: 'answer-wrap' }, row, meta));
-    } else list.append(row);
+      list.append(el('div', { class: 'answer-wrap' }, row, meta, reuseLabel));
+    } else list.append(el('div', { class: 'answer-wrap' }, row, reuseLabel));
   });
 }
 

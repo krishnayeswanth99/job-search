@@ -104,13 +104,13 @@
       source: it.source,
     }));
     const data = bio(profile);
-    const exp = ((profile && profile.experience) || []).slice(0, 6).map((e) => `${e.title || '?'} at ${e.company || '?'} (${e.start || '?'} to ${e.current ? 'present' : e.end || '?'})`);
+    const exp = ((profile && profile.experience) || []).slice(0, 6).map((e) => `${e.title || '?'} at ${e.company || '?'} (${e.start || '?'} to ${e.current ? 'present' : e.end || '?'})${e.description || e.details ? ' — ' + [e.description, e.details].filter(Boolean).join(' ').slice(0, 800) : ''}`);
     const edu = ((profile && profile.educationHistory) || []).slice(0, 4).map((e) => `${e.degree || ''} ${e.fieldOfStudy || ''}, ${e.school || ''} ${e.end ? '(' + e.end.slice(0, 4) + ')' : ''}`.trim());
     const resume = resumeText && JC.ask && JC.ask.relevantResume ? JC.ask.relevantResume(resumeText, fields.map((f) => ({ label: f.label })), 2500) : '';
     const lines = [
       "You double-check a job application filled in for the applicant. For each question below, compare the answer that was filled in with the applicant's data.",
       'Reply "ok" when the data supports the answer (or it is a reasonable reading of it), "wrong" when the data contradicts it or it answers a different question, and "unsure" when the data does not say.',
-      'Judge only against the data given. Do not judge style or wording.',
+      'Check specific claims against current profile, work history, resume and job context. Earlier answers may be stale or incorrect; repeating a saved answer alone is insufficient evidence. Flag generic or mismatched narrative answers as unsure.',
       '',
       "APPLICANT'S DATA",
       ...data.map((d) => `${d.label}: ${d.value}`),
@@ -130,8 +130,8 @@
 
   /** Earlier answers to questions like these (the user's own words), most similar first. */
   function savedAnswers(profile, fields, job) {
-    const saved = JC.rules.relevantSavedAnswers(profile && profile.answers, fields.map((f) => f.label), { company: job && job.company }, 6);
-    return saved.length ? ['Answers the applicant gave before:', ...saved.map((a) => `- ${String(a.question).slice(0, 140)} -> ${String(a.answer).slice(0, 200)}`)] : [];
+    const saved = JC.rules.relevantSavedAnswers(profile && profile.answers, fields.map((f) => f.label), { company: job && job.company }, 8).filter((a) => !fields.some((f) => JC.rules.norm(f.label) === JC.rules.norm(a.question))).slice(0, 6);
+    return saved.length ? ['Earlier answers (unverified context):', ...saved.map((a) => `- ${String(a.question).slice(0, 140)} -> ${String(a.answer).slice(0, 200)}`)] : [];
   }
 
   function verifySchema(fields) {

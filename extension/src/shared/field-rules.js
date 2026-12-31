@@ -1269,9 +1269,10 @@
     const company = norm((ctx && ctx.company) || '').replace(/[^a-z0-9]/g, '');
     const questions = (labels || []).filter(Boolean);
     const scores = (answers || [])
-      .filter((a) => a && a.question && a.answer && !isIdentityField(a.profileKey, a.question))
+      .filter((a) => a && !a.disabled && a.question && a.answer && !isIdentityField(a.profileKey, a.question))
       .filter((a) => a.scope !== 'company' || (company && norm(a.company).replace(/[^a-z0-9]/g, '') === company))
-      .filter((a) => a.source !== 'remembered' || !draftAnswerIssue(a.question, a.answer, ctx?.company))
+      .filter((a) => !draftAnswerIssue(a.question, a.answer, ctx?.company))
+      .filter((a) => a.source !== 'remembered' || a.scope === 'company' || !isCompanySpecific(a.question, a.answer, ''))
       .map((a) => ({ answer: a, score: Math.max(0, ...questions.map((q) => {
         const intent = savedIntent(q);
         return semanticText(q) === semanticText(a.question) || (intent && intent === savedIntent(a.question)) ? 1 : overlap(q, a.question);
@@ -1291,12 +1292,18 @@
     const key = (ctx && ctx.profileKey) || (classifyField({ label }) || {}).key;
     const privateQuestion = isIdentityField(key, label);
     const intent = savedIntent(label, key);
-    const candidates = answers.filter((a) => a && a.question && a.answer && (a.scope !== 'company' || (company && norm(a.company) === company)))
+    const candidates = answers.filter((a) => a && !a.disabled && a.question && a.answer && (a.scope !== 'company' || (company && norm(a.company) === company)))
       .filter((a) => privateQuestion ? a.source !== 'remembered' && !!identityKey(a.question) : !identityKey(a.question))
-      .filter((a) => a.source !== 'remembered' || !draftAnswerIssue(label, a.answer, ctx?.company));
+      .filter((a) => !draftAnswerIssue(label, a.answer, ctx?.company))
+      .filter((a) => a.source !== 'remembered' || a.scope === 'company' || !isCompanySpecific(a.question, a.answer, ''));
     const ordered = candidates.slice().sort((a, b) => Number(a.source === 'remembered') - Number(b.source === 'remembered') || Number(b.scope === 'company') - Number(a.scope === 'company'));
-    const exact = ordered.find((a) => semanticText(a.question) === semanticText(l) || (!privateQuestion && words(l).join(' ') === words(a.question).join(' ')));
-    if (exact) return exact.answer;
+    const exact = ordered.filter((a) => semanticText(a.question) === semanticText(l) || (!privateQuestion && words(l).join(' ') === words(a.question).join(' ')));
+    if (exact.length) {
+      const manual = exact.filter((a) => a.source !== 'remembered');
+      const preferred = manual.length ? manual : exact;
+      const scoped = preferred.filter((a) => a.scope === 'company');
+      return consistentSavedAnswer(scoped.length ? scoped : preferred, intent);
+    }
     if (intent) {
       const related = ordered.filter((a) => savedIntent(a.question) === intent);
       const match = consistentSavedAnswer(related, intent);

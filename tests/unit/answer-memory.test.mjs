@@ -110,3 +110,16 @@ test('old model commentary and board-specific motivation drafts are ignored with
   assert.equal(mergeAnswers([], [{ question: 'Why do you want to join us?', answer: 'Great product.' }], { company: '' }).added, 0);
   assert.equal(answers.length, 2);
 });
+
+
+test('disabled and conflicting saved answers are not reused, and old unscoped employer answers are ignored', () => {
+  const question = 'What is your favorite robot?';
+  const disabled = { question, answer: 'R2-D2', disabled: true };
+  assert.equal(matchSavedAnswer(question, [disabled], {}), null);
+  assert.equal(JC.rules.relevantSavedAnswers([disabled], [question], {}, 8, true).length, 0);
+  const conflicting = [{ question, answer: 'R2-D2' }, { question, answer: 'WALL-E' }];
+  assert.equal(matchSavedAnswer(question, conflicting, {}), null);
+  const old = { question: 'Why do you want to join us?', answer: 'I admire the other company.', source: 'remembered' };
+  assert.equal(matchSavedAnswer(old.question, [old], { company: 'orchard' }), null);
+  assert.equal(JC.rules.relevantSavedAnswers([old], [old.question], { company: 'orchard' }).length, 0);
+});

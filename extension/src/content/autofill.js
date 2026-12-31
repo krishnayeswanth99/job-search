@@ -189,7 +189,7 @@
     // Current, explicitly supplied identity and residence data supersede old answers.
     if (identity && v && v !== JC.DECLINE) return { value: v, source: 'profile' };
     const fits = (value) => !f.options || !f.options.length || (f.key === 'race' && (f.type === 'checkbox' || f.el.multiple) ? R.chooseRaceOptions(f.options, value, identityContext).length > 0 : chooseFrom(f.options, choices(f.key, value), f.key) >= 0);
-    if (geography && v && fits(v)) return { value: v, source: 'profile' };
+    if (v && fits(v) && (geography || !CONSTANT_KEYS.has(f.key)) && (!identity || v !== JC.DECLINE)) return { value: v, source: 'profile' };
     const saved = R.matchSavedAnswer(f.label, profile.answers, { ...answerContext, profileKey: f.key });
     if (saved && fits(saved)) {
       const savedCode = R.countryCode(saved);

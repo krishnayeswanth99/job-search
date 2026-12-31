@@ -59,3 +59,11 @@ test('answer check sees the job and earlier answers to similar questions', () =>
   assert.ok(!/Favourite colour/.test(prompt));
   assert.match(prompt, /THE JOB \(ML Engineer at Acme\)/);
 });
+
+
+test('verification does not cite the same saved answer as independent evidence', () => {
+  const p = JC.normalizeProfile({ answers: [{ question: 'What is your favorite robot?', answer: 'R2-D2' }] });
+  const { prompt } = N.buildVerifyPrompt({ items: [{ selector: '#r', label: 'What is your favorite robot?', value: 'R2-D2', source: 'saved-answer' }], profile: p });
+  assert.equal((prompt.match(/R2-D2/g) || []).length, 1);
+  assert.match(prompt, /repeating a saved answer alone is insufficient evidence/);
+});

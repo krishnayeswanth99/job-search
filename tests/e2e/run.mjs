@@ -348,6 +348,65 @@ try {
     }
   });
 
+  await check('combined Simplify autofill: clicks the visible panel and waits for delayed values before filling gaps', async () => {
+    const saved = await ext.evaluate(() => chrome.storage.local.get('settings'));
+    const p = await context.newPage();
+    await p.addInitScript(() => {
+      document.addEventListener('DOMContentLoaded', () => {
+        if (!document.getElementById('first_name')) return;
+        const host = document.createElement('div');
+        host.className = 'simplify-jobs-shadow-root';
+        host.style.cssText = 'position:fixed; top:10px; right:10px; z-index:9999';
+        const shadow = host.attachShadow({ mode: 'open' });
+        const button = document.createElement('button');
+        button.id = 'fill-button';
+        button.textContent = 'Autofill This Page';
+        shadow.append(button);
+        document.body.append(host);
+        window.__simplifyClicks = 0;
+        button.addEventListener('click', () => {
+          window.__simplifyClicks++;
+          button.textContent = 'Autofilling'; button.disabled = true;
+          setTimeout(() => { document.getElementById('first_name').value = 'Simplify first'; }, 400);
+          setTimeout(() => { button.textContent = 'Run Autofill Again'; button.disabled = false; }, 1100);
+          setTimeout(() => { document.getElementById('q4').value = 'Simplify delayed answer'; }, 1800);
+        });
+      });
+    });
+    try {
+      await ext.evaluate(() => chrome.storage.local.set({ settings: { companionMode: true, simplifyConfirmed: false, aiCheck: false, aiAnswer: false } }));
+      await p.goto('https://job-boards.greenhouse.io/acme/jobs/124');
+      await p.waitForFunction(() => window.jobCopilot?.installed && window.__simplifyClicks === 0);
+      const tabId = await ext.evaluate(async url => (await chrome.tabs.query({ url }))[0].id, p.url());
+      const run = () => ext.evaluate(id => chrome.runtime.sendMessage({ type: 'jc:simplify-autofill', tabId: id }), tabId);
+      const blocked = await run();
+      assert.equal(blocked.ok, false);
+      assert.match(blocked.error, /Continue and submit automatically/);
+      assert.equal(await p.evaluate(() => window.__simplifyClicks), 0);
+      await ext.evaluate(() => chrome.storage.local.set({ settings: { companionMode: true, simplifyConfirmed: true, aiCheck: false, aiAnswer: false } }));
+      const result = await run();
+      assert.equal(result.ok, true, JSON.stringify(result));
+      assert.equal(result.simplify.changed, true);
+      assert.equal(await p.inputValue('#first_name'), 'Simplify first');
+      assert.equal(await p.inputValue('#last_name'), 'Lovelace');
+      assert.equal(await p.inputValue('#q4'), 'Simplify delayed answer');
+      assert.equal(await p.evaluate(() => window.__simplifyClicks), 1);
+      assert.equal(await p.evaluate(() => !!window.__submitted), false);
+      const again = await run();
+      assert.equal(again.simplify.alreadyFilled, true);
+      assert.equal(await p.evaluate(() => window.__simplifyClicks), 1);
+      // Automatic combined mode uses the same guarded flow on application pages opened by Job Copilot.
+      await ext.evaluate(async id => { await chrome.storage.local.set({ settings: { companionMode: true, simplifyConfirmed: true, autoSimplify: true, autoFillOpened: true, aiCheck: false, aiAnswer: false } }); await chrome.storage.session.set({ ['applying:' + id]: { key: 'combined-test' } }); chrome.tabs.reload(id); }, tabId);
+      await p.waitForFunction(() => window.jobCopilot?.installed && window.__simplifyClicks === 0);
+      await p.waitForFunction(() => window.__simplifyClicks === 1 && document.getElementById('last_name').value === 'Lovelace', null, { timeout: 30000 });
+      assert.equal(await p.inputValue('#q4'), 'Simplify delayed answer');
+      assert.equal(await p.evaluate(() => !!window.__submitted), false);
+    } finally {
+      await ext.evaluate(async s => { if (s.settings === undefined) await chrome.storage.local.remove('settings'); else await chrome.storage.local.set(s); }, saved);
+      await p.close();
+    }
+  });
+
   await check('autofill: annual vs hourly pay, ranges, ambiguous pay left for the user', async () => {
     const v = await gh.evaluate(() => ({ sal: sal.value, rate: rate.value, band: payband.selectedOptions[0].text, pay: pay.value, cur: cur.value }));
     assert.deepEqual(v, { sal: '175000', rate: '85', band: '$150,001 - $200,000', pay: '', cur: '' });

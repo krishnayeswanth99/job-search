@@ -242,6 +242,36 @@ const pathOf = (u) => {
 };
 const startedCount = (tabId) => [...startedApply].filter((k) => k.startsWith(tabId + '|')).length;
 const loginNoted = new Set(); // tabId -> timer (debounce: several load events per step)
+const combinedActive = new Map();
+async function simplifyThenFill(tabId) {
+  const { settings } = await chrome.storage.local.get('settings');
+  if (!settings?.simplifyConfirmed) return { ok: false, error: 'In Simplify settings, turn off Continue and submit automatically. Then enable combined autofill in Job Copilot settings.' };
+  if (combinedActive.has(tabId)) return { ok: false, error: 'Combined autofill is already running in this tab.' };
+  combinedActive.set(tabId, 'simplify');
+  try {
+    const tab = await chrome.tabs.get(tabId);
+    if (!settings.companionMode) await chrome.storage.session.set({ ['companion:' + tabId]: true });
+    debugAdd(tabId, { type: 'extension-step', detail: { step: 'Starting Simplify autofill' } });
+    // Run once in the top frame. Never retry a UI action when the page navigates mid-click.
+    const results = await chrome.scripting.executeScript({ target: { tabId }, func: () => globalThis.JC?.simplify?.run() });
+    const simplify = results[0]?.result;
+    if (!simplify?.ok) {
+      const error = simplify?.error || 'Simplify’s panel is unavailable. Open it and try again.';
+      debugAdd(tabId, { type: 'extension-step', detail: { step: 'Simplify autofill stopped', reason: error } });
+      return { ok: false, error };
+    }
+    if ((await chrome.tabs.get(tabId)).url !== tab.url) return { ok: false, error: 'The application changed during Simplify autofill. Review the new page.' };
+    combinedActive.set(tabId, 'gaps');
+    debugAdd(tabId, { type: 'extension-step', detail: { step: 'Simplify finished. Filling missing answers.' } });
+    const result = await runCommand(tabId, 'autofill', { fillMissing: true }, 'popup', true);
+    return { ...result, simplify };
+  } catch (error) {
+    return { ok: false, error: error.message || String(error) };
+  } finally { combinedActive.delete(tabId); }
+}
+
+function automaticSimplify(settings) { return !!(settings?.companionMode && settings?.autoSimplify && settings?.simplifyConfirmed); }
+
 function scheduleAutofill(tabId, openerTabId, pageKey) {
   clearTimeout(autofillPending.get(tabId));
   // Once per distinct form (multi-step forms: iCIMS, Workday, Taleo… get each step), identified by
@@ -249,7 +279,7 @@ function scheduleAutofill(tabId, openerTabId, pageKey) {
   const attempt = async (n) => {
     const { settings } = await chrome.storage.local.get('settings');
     const companionKey = 'companion:' + tabId;
-    if (settings?.autoFillOpened === false || settings?.companionMode || (await chrome.storage.session.get(companionKey))[companionKey]) return;
+    if (settings?.autoFillOpened === false || (settings?.companionMode && !automaticSimplify(settings)) || combinedActive.has(tabId) || (await chrome.storage.session.get(companionKey))[companionKey]) return;
     let tab;
     try {
       tab = await chrome.tabs.get(tabId);
@@ -292,8 +322,8 @@ function scheduleAutofill(tabId, openerTabId, pageKey) {
     if (autofillDone.has(sig)) return;
     autofillDone.add(sig);
     const { settings: latestSettings } = await chrome.storage.local.get('settings');
-    if (latestSettings?.companionMode || latestSettings?.autoFillOpened === false || (await chrome.storage.session.get(companionKey))[companionKey]) return;
-    const r = await runCommand(tabId, 'autofill', {}, 'popup').catch((e) => ({ ok: false, error: String(e) }));
+    if ((latestSettings?.companionMode && !automaticSimplify(latestSettings)) || latestSettings?.autoFillOpened === false || combinedActive.has(tabId) || (await chrome.storage.session.get(companionKey))[companionKey]) return;
+    const r = await (automaticSimplify(latestSettings) ? simplifyThenFill(tabId) : runCommand(tabId, 'autofill', {}, 'popup')).catch((e) => ({ ok: false, error: String(e) }));
     debugAdd(tabId, { type: 'extension-step', detail: { step: 'auto-filled application page', page: pageKey || tab.url, filled: r && r.filledCount, needsInput: r && r.needsInput && r.needsInput.length, error: r && r.error } });
     if (openerTabId) recAdd(openerTabId, { type: 'extension-step', detail: { step: 'autofilled employer form', tabId, filled: r && r.filledCount, needsInput: r && r.needsInput && r.needsInput.length, error: r && r.error } });
     if (r && r.ok) await maybeContinue(tabId, r);
@@ -922,7 +952,8 @@ async function answerOpen(tabId, { manual = false, needsInput, url, choice = 'se
   return result;
 }
 
-async function runCommand(tabId, cmd, payload, origin) {
+async function runCommand(tabId, cmd, payload, origin, fromCombined = false) {
+  if (cmd === 'autofill' && combinedActive.has(tabId) && !fromCombined && !(payload?.aiPass && combinedActive.get(tabId) === 'gaps')) return { ok: false, error: 'Wait for combined autofill to finish.' };
   if (!FRAME_CMDS.has(cmd) || cmd === 'reviewFix' || cmd === 'flagFields') return { ok: false, error: `unknown command: ${cmd}` };
   // Never trust an origin claimed by the page; it is set here from the sender.
   payload = Object.assign({}, payload, { _origin: origin });
@@ -1234,6 +1265,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     if (msg.type === 'jc:popup' && fromExt) {
       return runCommand(msg.tabId, msg.cmd, msg.payload, 'popup');
     }
+    if (msg.type === 'jc:simplify-autofill' && fromExt) return simplifyThenFill(msg.tabId);
     if (msg.type === 'jc:job-context' && fromExt) return { ok: true, job: await jobFor(msg.tabId) };
     if (msg.type === 'jc:ai-answer-open' && fromExt) return startAnswer(msg.tabId, { manual: true, choice: msg.choice || 'selected' });
     return { ok: false, error: 'unknown message' };

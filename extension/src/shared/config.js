@@ -7,7 +7,7 @@
 (function (root) {
   const JC = (root.JC = root.JC || {});
 
-  JC.VERSION = '0.43.6';
+  JC.VERSION = '0.43.7';
   JC.BRIDGE_CHANNEL = 'job-copilot';
 
   /**
@@ -65,6 +65,8 @@
     autoNext: true, // application tabs: after a page is filled and nothing required is left, click Next / Save and Continue (never Submit)
     aiCheck: true,
     aiAnswer: true, // after autofill, Chrome's on-device AI drafts answers to the questions left open (from your profile and resume only; never EEO, signatures, salary) // after autofill, Chrome's on-device AI (Gemini Nano) checks which profile field fits each filled field
+    simplifyConfirmed: false, // user confirms Simplify automatic submission is switched off
+    autoSimplify: false, // optionally run the combined workflow on opened applications
     companionMode: false, // wait for the other autofill and fill the gaps on request
     profileWins: true, // profile is the source of truth: upload resume first, let the site parse, then correct it
   };

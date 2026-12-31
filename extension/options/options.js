@@ -331,10 +331,13 @@ function saveSettingsPatch(patch) {
 async function renderSettings() {
   const { settings } = await chrome.storage.local.get('settings');
   const s = Object.assign({}, JC.DEFAULT_SETTINGS, settings || {});
-  for (const k of ['bridgeEnabled', 'bridgeAutofill', 'showBadge', 'rememberAnswers', 'answerAppliedPrompt', 'autoContinue', 'autoFillOpened', 'companionMode', 'profileWins', 'learnFromOtherAutofill', 'aiCheck', 'autoNext', 'openSidePanel', 'aiAnswer']) {
+  for (const k of ['bridgeEnabled', 'bridgeAutofill', 'showBadge', 'rememberAnswers', 'answerAppliedPrompt', 'autoContinue', 'autoFillOpened', 'companionMode', 'simplifyConfirmed', 'autoSimplify', 'profileWins', 'learnFromOtherAutofill', 'aiCheck', 'autoNext', 'openSidePanel', 'aiAnswer']) {
     $(k).checked = !!s[k];
     $(k).onchange = async () => {
-      await saveSettingsPatch({ [k]: $(k).checked });
+      const patch = { [k]: $(k).checked };
+      if ((k === 'simplifyConfirmed' || k === 'autoSimplify') && $(k).checked) { patch.companionMode = true; $('companionMode').checked = true; }
+      if (k === 'autoSimplify' && $(k).checked) { patch.autoFillOpened = true; $('autoFillOpened').checked = true; }
+      await saveSettingsPatch(patch);
       flash('Saved');
     };
   }

@@ -274,10 +274,12 @@ $('btn-next').addEventListener('click', async () => {
   showResult(r && r.submit ? 'Last step' : 'No Next button', el('p', {}, (r && r.reason) || 'No Next button found.'), r);
 });
 
-async function fillApplication(fillMissing = false) {
-  $('btn-autofill').disabled = $('btn-fill-missing').disabled = true;
-  const r = await send('autofill', { fillMissing }).catch((error) => ({ ok: false, error: error.message || String(error) }));
-  $('btn-autofill').disabled = $('btn-fill-missing').disabled = false;
+async function fillApplication(fillMissing = false, together = false) {
+  $('btn-autofill').disabled = $('btn-fill-missing').disabled = $('btn-together').disabled = true;
+  if (together) $('btn-together').textContent = 'Waiting for Simplify…';
+  const r = await (together ? chrome.runtime.sendMessage({ type: 'jc:simplify-autofill', tabId }) : send('autofill', { fillMissing })).catch((error) => ({ ok: false, error: error.message || String(error) }));
+  $('btn-autofill').disabled = $('btn-fill-missing').disabled = $('btn-together').disabled = false;
+  $('btn-together').textContent = 'Autofill with Simplify + Job Copilot';
   if (!r || r.ok === false) return showResult('Autofill failed', el('p', {}, (r && r.error) || 'Unknown error'), r);
   const body = el('div', {},
     el('p', { class: 'ok' }, `Filled ${r.filledCount} field${r.filledCount === 1 ? '' : 's'}.`),
@@ -285,11 +287,12 @@ async function fillApplication(fillMissing = false) {
     r.needsInput.length ? el('div', {}, el('strong', {}, `Needs your input (${r.needsInput.length}):`), el('ul', { class: 'plain' }, r.needsInput.map((f) => el('li', {}, f.label || '(unlabelled)', f.required ? ' *' : '', el('span', { class: 'muted' }, ` — ${f.reason}`))))) : null,
     el('p', { class: 'muted' }, r.fillMissing ? 'Existing answers were preserved. Review the remaining questions before you submit.' : 'Review everything before you submit. Ask the AI to answer the custom questions.')
   );
-  showResult(fillMissing || r.fillMissing ? 'Filled missing fields' : 'Autofill', body, r);
+  showResult(together ? 'Combined autofill' : fillMissing || r.fillMissing ? 'Filled missing fields' : 'Autofill', body, r);
   refreshAsk(true);
 }
 $('btn-autofill').addEventListener('click', () => fillApplication());
 $('btn-fill-missing').addEventListener('click', () => fillApplication(true));
+$('btn-together').addEventListener('click', () => fillApplication(true, true));
 async function renderCompanionMode() {
   const { settings } = await chrome.storage.local.get('settings');
   $('btn-autofill').textContent = settings?.companionMode ? 'Fill missing fields' : 'Autofill this application';

@@ -3,6 +3,7 @@ const $ = (id) => document.getElementById(id);
 const JC = globalThis.JC;
 let profile = JC.emptyProfile();
 let saveTimer = null;
+let profileWrites = Promise.resolve();
 
 function el(tag, attrs, ...kids) {
   const n = document.createElement(tag);
@@ -25,7 +26,7 @@ function flash(msg) {
 function scheduleSave() {
   clearTimeout(saveTimer);
   saveTimer = setTimeout(async () => {
-    await chrome.storage.local.set({ profile });
+    await persistProfile();
     flash('Saved');
   }, 300);
 }
@@ -191,7 +192,7 @@ $('import-file').addEventListener('change', async (e) => {
   if (!f) return;
   try {
     profile = JC.normalizeProfile(JSON.parse(await f.text()));
-    await chrome.storage.local.set({ profile });
+    await persistProfile();
     renderProfile();
     flash('Profile imported');
   } catch (err) {
@@ -216,6 +217,11 @@ function bindFile(kind, inputId, nameId, clearId) {
     if (!f) return;
     if (f.size > 10 * 1024 * 1024) return alert('Please use a file under 10 MB.');
     const data = { name: f.name, type: f.type || 'application/pdf', size: f.size, dataBase64: await readFileB64(f), updatedAt: new Date().toISOString() };
+    if (kind === 'resume') {
+      await profileWrites;
+      document.dispatchEvent(new Event('jc:resume-cleared'));
+      await chrome.storage.local.remove('resumeText');
+    }
     await chrome.storage.local.set({ [kind]: data });
     $(nameId).textContent = `${f.name} (${Math.round(f.size / 1024)} KB)`;
     flash('File saved');
@@ -226,12 +232,62 @@ function bindFile(kind, inputId, nameId, clearId) {
     e.target.value = '';
   });
   $(clearId).addEventListener('click', async () => {
-    await chrome.storage.local.remove(kind);
+    if (kind === 'resume') {
+      await profileWrites;
+      document.dispatchEvent(new Event('jc:resume-cleared'));
+    }
+    await chrome.storage.local.remove(kind === 'resume' ? ['resume', 'resumeText'] : kind);
     $(nameId).textContent = 'none';
   });
 }
 bindFile('resume', 'resume-file', 'resume-name', 'resume-clear');
 bindFile('coverLetter', 'cover-file', 'cover-name', 'cover-clear');
+
+function profileResume(currentProfile = profile) {
+  const doc = JC.draft.resumeDoc(currentProfile);
+  if (!doc.name && !doc.summary && !doc.experience.length && !doc.education.length && !doc.skills.length) throw new Error('Upload a resume or complete your profile first.');
+  const name = `${(doc.name || 'Resume').replace(/[^A-Za-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'Resume'}-Resume.pdf`;
+  const bytes = JC.pdf.resume(doc);
+  return { doc, name, bytes };
+}
+function profileResumeData(currentProfile) {
+  const { doc, name, bytes } = profileResume(currentProfile);
+  return { resume: { name, type: 'application/pdf', size: bytes.length, dataBase64: JC.pdf.toBase64(bytes), updatedAt: new Date().toISOString(), generatedFromProfile: true }, resumeText: JC.draft.resumeDocText(doc).slice(0, 40000) };
+}
+function persistProfile() {
+  const snapshot = structuredClone(profile);
+  const write = profileWrites.then(async () => {
+    const { resume } = await chrome.storage.local.get('resume');
+    let generated = {};
+    if (resume?.generatedFromProfile) {
+      try { generated = profileResumeData(snapshot); } catch (_) { /* Keep the last usable PDF if the profile is empty. */ }
+    }
+    await chrome.storage.local.set({ profile: snapshot, ...generated });
+    if (generated.resume) $('resume-name').textContent = `${generated.resume.name} (${Math.round(generated.resume.size / 1024)} KB)`;
+  });
+  profileWrites = write.catch(() => {});
+  return write;
+}
+$('download-profile-resume').addEventListener('click', async () => {
+  try {
+    await ready;
+    const { name, bytes } = profileResume();
+    download(name, bytes, 'application/pdf');
+    flash('PDF downloaded');
+  } catch (error) { flash(error.message); }
+});
+$('use-profile-resume').addEventListener('click', async () => {
+  try {
+    await ready;
+    await profileWrites;
+    const generated = profileResumeData(profile);
+    document.dispatchEvent(new Event('jc:resume-cleared'));
+    await chrome.storage.local.set({ profile, ...generated });
+    $('resume-name').textContent = `${generated.resume.name} (${Math.round(generated.resume.size / 1024)} KB)`;
+    flash('Profile PDF saved for autofill');
+  } catch (error) { flash(error.message); }
+});
+
 
 // ------------------------------------------------------------ saved jobs
 async function renderJobs() {
@@ -307,7 +363,7 @@ let readyResolve;
 const ready = new Promise((r) => (readyResolve = r));
 window.JCOptions = {
   getProfile: () => profile,
-  async applyUpdates(updates) {
+  async applyUpdates(updates, lists = {}) {
     await ready;
     for (const [path, value] of Object.entries(updates)) {
       const [sec, key] = path.split('.');
@@ -317,15 +373,10 @@ window.JCOptions = {
         profile[sec][key] = value;
       }
     }
-    await chrome.storage.local.set({ profile });
+    for (const k of ['experience', 'educationHistory']) if (Array.isArray(lists[k])) profile[k] = JC.mergeResumeHistory(profile[k], lists[k], k);
+    await persistProfile();
     renderProfile();
     flash('Profile updated from resume');
-  },
-  async applyLists(lists) {
-    await ready;
-    for (const k of ['experience', 'educationHistory']) if (Array.isArray(lists[k])) profile[k] = lists[k];
-    await chrome.storage.local.set({ profile });
-    renderProfile();
   },
 };
 

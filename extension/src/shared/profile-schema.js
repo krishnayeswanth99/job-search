@@ -134,6 +134,29 @@
     return base;
   };
 
+  /** Merge reviewed resume entries by role/school and dates, retaining manually added details. */
+  JC.mergeResumeHistory = function mergeResumeHistory(existing, imported, key) {
+    const result = (existing || []).map((entry) => ({ ...entry }));
+    const normalize = (value) => String(value || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+    const identity = (entry) => key === 'experience' ? [entry.company, entry.title].map(normalize).join('|') : [entry.school, entry.degree, entry.fieldOfStudy].map(normalize).join('|');
+    for (const entry of imported || []) {
+      const matches = result.filter((old) => identity(old) === identity(entry) && (!old.start || !entry.start || old.start === entry.start));
+      if (matches.length !== 1 || !identity(entry).replace(/\|/g, '')) {
+        result.push({ ...entry });
+        continue;
+      }
+      const old = matches[0];
+      for (const [field, value] of Object.entries(entry)) {
+        if (value === undefined || value === null || value === '') continue;
+        if (field === 'details' && old.details) continue;
+        if (field === 'current' && value === false && !entry.end) continue;
+        old[field] = value;
+      }
+      if (entry.current === true) old.end = '';
+    }
+    return result.sort((a, b) => Number(!!b.current) - Number(!!a.current) || String(b.start || b.end || '').localeCompare(String(a.start || a.end || '')));
+  };
+
   JC.DECLINE = DECLINE;
 
   if (typeof module !== 'undefined' && module.exports) module.exports = JC;

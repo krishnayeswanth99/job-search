@@ -233,18 +233,25 @@
       const m = /^(\d{4})-(\d{2})$/.exec(ym || '');
       return m ? ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][Number(m[2]) - 1] + ' ' + m[1] : ym || '';
     };
-    const exp = (draft ? draft.experience : (profile.experience || []).map((e, i) => Object.assign({ i, bullets: bulletsOf(e.description) }, e))).filter((e) => e.title || e.company);
+    const exp = (draft ? draft.experience : (profile.experience || []).map((e, i) => Object.assign({ i, bullets: bulletsOf(e.description || e.details) }, e))).filter((e) => e.title || e.company);
+    if (!draft && !exp.length && (profile.work.currentTitle || profile.work.currentCompany)) exp.push({ title: profile.work.currentTitle, company: profile.work.currentCompany, bullets: [] });
+    const education = ((draft && draft.education) || profile.educationHistory || []).slice();
+    if (!education.length && (profile.education.school || profile.education.degree || profile.education.fieldOfStudy)) education.push({ ...profile.education, end: profile.education.graduationYear });
     return {
       name: [per.firstName, per.lastName].filter(Boolean).join(' '),
       contact: [per.email, per.phone, [per.city, per.state, per.country].filter(Boolean).join(', '), l.linkedin, l.github, l.portfolio || l.website].filter(Boolean),
       summary: draft ? draft.summary : profile.summary,
       experience: exp.map((e) => ({ heading: `${e.title || ''}${e.company ? ' — ' + e.company : ''}`, meta: [e.location, [fmt(e.start), e.current ? 'Present' : fmt(e.end)].filter(Boolean).join(' – ')].filter(Boolean).join(' · '), bullets: e.bullets || [] })),
-      education: ((draft && draft.education) || profile.educationHistory || []).map((e) => ({ heading: [e.degree, e.fieldOfStudy].filter(Boolean).join(' in ') + (e.school ? ' — ' + e.school : ''), meta: [fmt(e.start), fmt(e.end)].filter(Boolean).join(' – ') + (e.gpa ? ` · GPA ${e.gpa}` : '') })),
+      education: education.map((e) => ({ heading: [e.degree, e.fieldOfStudy].filter(Boolean).join(' in ') + (e.school ? ' — ' + e.school : ''), meta: [fmt(e.start), fmt(e.end)].filter(Boolean).join(' – ') + (e.gpa ? ` · GPA ${e.gpa}` : '') })),
       skills: draft ? draft.skills : String((profile.work || {}).skills || '').split(/[,;]+/).map((s) => s.trim()).filter(Boolean),
       languages: (profile.work || {}).languages || '',
     };
   }
 
-  JC.draft = { buildTailorPrompt, fromModel, fromProfile, applyToProfile, resumeDoc, bulletsOf, documentsOf, documentsForDraft };
+  function resumeDocText(doc) {
+    return [doc.name, ...doc.contact, doc.summary, ...doc.experience.flatMap((e) => [e.heading, e.meta, ...e.bullets]), ...doc.education.flatMap((e) => [e.heading, e.meta]), doc.skills.join(', '), doc.languages].filter(Boolean).join('\n');
+  }
+
+  JC.draft = { buildTailorPrompt, fromModel, fromProfile, applyToProfile, resumeDoc, resumeDocText, bulletsOf, documentsOf, documentsForDraft };
   if (typeof module !== 'undefined' && module.exports) module.exports = JC.draft;
 })(typeof globalThis !== 'undefined' ? globalThis : self);

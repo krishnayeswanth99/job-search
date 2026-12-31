@@ -121,3 +121,18 @@ test('the browser PDF writer preserves explicit line breaks within cover-letter 
   assert.ok(content.includes('(Sincerely,) Tj'));
   assert.ok(content.includes('(Ada) Tj'));
 });
+
+
+test('resume reimport updates matching roles, adds new roles and preserves existing details', () => {
+  const imported = [{ title: 'Senior Data Scientist', company: 'Acme Robotics', start: '2022-03', end: '2025-12', current: false, description: 'Updated forecasting project.' }, { title: 'ML Engineer', company: 'New Co', start: '2026-01', current: true, description: 'Built an inference service.' }];
+  const merged = JC.mergeResumeHistory(profile.experience, imported, 'experience');
+  assert.equal(merged.length, 3);
+  assert.equal(merged[0].company, 'New Co');
+  assert.equal(merged[1].description, 'Updated forecasting project.');
+  assert.match(merged[1].details, /40 warehouses/);
+  assert.equal(merged[1].current, false);
+  assert.equal(JC.mergeResumeHistory(merged, imported, 'experience').length, 3);
+  const doc = JC.draft.resumeDoc({ ...profile, experience: merged });
+  assert.match(JC.draft.resumeDocText(doc), /Built an inference service/);
+  assert.equal(Buffer.from(JC.pdf.resume(doc)).subarray(0, 8).toString(), '%PDF-1.4');
+});

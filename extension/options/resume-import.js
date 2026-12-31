@@ -131,7 +131,7 @@ function renderReview(result, fileName) {
     );
   }
 
-  // Work history and schools: saved as whole lists (replacing what's there only if ticked).
+  // Work history and schools: review imported entries before merging into the editable profile.
   const lists = result.lists || {};
   const listRows = [];
   for (const [key, title, line] of [
@@ -141,7 +141,7 @@ function renderReview(result, fileName) {
     const items = Array.isArray(lists[key]) ? lists[key] : [];
     if (!items.length) continue;
     const have = (profile[key] || []).length;
-    const check = el('input', { type: 'checkbox', checked: !have, 'aria-label': `Use ${title}` });
+    const check = el('input', { type: 'checkbox', checked: true, 'aria-label': `Use ${title}` });
     if (!have) check.checked = true;
     listRows.push({ key, items, check });
     body.append(
@@ -154,7 +154,7 @@ function renderReview(result, fileName) {
           { class: 'review-field' },
           el('div', { class: 'review-label' }, `${title} (${items.length})`, ' ', el('span', { class: 'conf conf-medium' }, 'check')),
           el('ul', { class: 'small' }, items.map((e) => el('li', {}, line(e)))),
-          have ? el('div', { class: 'muted small' }, `Your profile already has ${have}; ticking this replaces them. You can edit every entry below after saving.`) : el('div', { class: 'muted small' }, 'You can edit every entry in "Work experience & education" after saving.'),
+          have ? el('div', { class: 'muted small' }, `Your profile has ${have} entries. Selected imports update matching entries and add new ones, retaining other entries and your project details.`) : el('div', { class: 'muted small' }, 'You can edit every entry in "Work experience & education" after saving.'),
         ),
       ),
     );
@@ -168,10 +168,9 @@ function renderReview(result, fileName) {
       onclick: async () => {
         const updates = {};
         for (const r of rows) if (r.check.checked && r.input.value.trim()) updates[r.path] = r.input.value.trim();
-        await window.JCOptions.applyUpdates(updates);
         const chosen = {};
         for (const r of listRows) if (r.check.checked) chosen[r.key] = r.items;
-        if (Object.keys(chosen).length) await window.JCOptions.applyLists(chosen);
+        await window.JCOptions.applyUpdates(updates, chosen);
         box.replaceChildren(
           el(
             'p',
@@ -190,8 +189,9 @@ function renderReview(result, fileName) {
     {
       class: 'small',
       onclick: () => {
-        const all = rows.every((r) => r.check.checked);
-        rows.forEach((r) => (r.check.checked = !all));
+        const allRows = rows.concat(listRows);
+        const all = allRows.every((r) => r.check.checked);
+        allRows.forEach((r) => (r.check.checked = !all));
       },
     },
     'Select all / none',
@@ -203,7 +203,7 @@ function renderReview(result, fileName) {
       el(
         'p',
         { class: 'muted' },
-        'Check each value and edit anything that is wrong. Ticked fields are saved to your profile. Fields you already filled stay unticked so nothing is overwritten by accident.',
+        'Check each value and edit anything that is wrong. Ticked fields are saved to your profile. Conflicting suggestions are shown with the current profile value. Review the selected fields before saving.',
       ),
       result.warnings.length
         ? el(
@@ -281,41 +281,48 @@ async function claudeExtract(file, settings) {
   return JC.claudeResume.toResult(json);
 }
 
+let readRevision = 0;
+document.addEventListener('jc:resume-cleared', () => { readRevision++; $('resume-review').hidden = true; $('resume-review').replaceChildren(); });
 async function readAndReview(file, opts) {
+  const revision = ++readRevision;
+  const current = () => revision === readRevision;
+  const show = (result, name) => { if (current()) renderReview(result, name); };
   const box = $('resume-review');
   box.hidden = false;
   const settings = await claudeSettings();
+  if (!current()) return;
   const useClaude = opts && 'useClaude' in opts ? opts.useClaude : settings.autoRead && !!settings.apiKey;
   const model = (JC.claudeResume.MODELS.find((m) => m.id === settings.model) || { label: settings.model }).label.split(' (')[0];
   box.replaceChildren(el('p', { class: 'muted' }, useClaude ? `Sending ${file.name} to ${model}…` : `Reading ${file.name}…`));
   if (useClaude) {
     // Keep the resume's text for "Ask Claude / ChatGPT" prompts, whichever reader is used.
     extractText(file.name, file.type, file.buffer)
-      .then((t) => chrome.storage.local.set({ resumeText: String(t).slice(0, 40000) }))
+      .then((t) => current() && chrome.storage.local.set({ resumeText: String(t).slice(0, 40000) }))
       .catch(() => {});
     try {
-      renderReview(await claudeExtract(file, settings), `${file.name} (read by ${model})`);
+      show(await claudeExtract(file, settings), `${file.name} (read by ${model})`);
       return;
     } catch (e) {
       // Fall back to the built-in reader so the user still gets suggestions.
       try {
         const local = JC.resume.parse(await extractText(file.name, file.type, file.buffer));
         local.warnings.unshift(`Claude could not read it: ${friendlyError(e)} Showing the built-in reader's results instead.`);
-        renderReview(local, file.name);
+        show(local, file.name);
       } catch (e2) {
-        box.replaceChildren(el('p', { class: 'warn-text' }, `Could not read ${file.name}: ${friendlyError(e)}`));
+        if (current()) box.replaceChildren(el('p', { class: 'warn-text' }, `Could not read ${file.name}: ${friendlyError(e)}`));
       }
       return;
     }
   }
   try {
     const text = await extractText(file.name, file.type, file.buffer);
+    if (!current()) return;
     const result = JC.resume.parse(text);
     window.JCOptions.lastResumeText = text;
-    chrome.storage.local.set({ resumeText: text.slice(0, 40000) }); // used by "Ask Claude / ChatGPT" prompts
-    renderReview(result, file.name);
+    await chrome.storage.local.set({ resumeText: text.slice(0, 40000) }); // used by "Ask Claude / ChatGPT" prompts
+    show(result, file.name);
   } catch (e) {
-    box.replaceChildren(el('p', { class: 'warn-text' }, `Could not read ${file.name}: ${e.message}`));
+    if (current()) box.replaceChildren(el('p', { class: 'warn-text' }, `Could not read ${file.name}: ${e.message}`));
   }
 }
 

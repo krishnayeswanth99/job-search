@@ -1293,6 +1293,17 @@ try {
     assert.equal(saved.resume.name, 'jane-doe.pdf');
     // The editable profile form shows the saved values.
     assert.equal(await opt.inputValue('input[data-section="work"][data-key="currentTitle"]'), 'Staff Software Engineer');
+    const [pdf] = await Promise.all([opt.waitForEvent('download'), opt.click('#download-profile-resume')]);
+    assert.match(pdf.suggestedFilename(), /Janet-Doe-Resume\.pdf$/);
+    assert.equal((await opt.evaluate(async () => (await chrome.storage.local.get('resume')).resume)).name, 'jane-doe.pdf');
+    await opt.click('#use-profile-resume');
+    await opt.waitForFunction(async () => (await chrome.storage.local.get('resume')).resume?.name === 'Janet-Doe-Resume.pdf');
+    const generated = await opt.evaluate(() => chrome.storage.local.get(['resume', 'resumeText']));
+    assert.equal(atob(generated.resume.dataBase64).slice(0, 8), '%PDF-1.4');
+    assert.match(generated.resumeText, /Janet Doe/);
+    assert.match(generated.resumeText, /Stripe/);
+    await opt.fill('#summary', 'Updated professional summary for the generated resume.');
+    await opt.waitForFunction(async () => (await chrome.storage.local.get('resumeText')).resumeText.includes('Updated professional summary'));
     assert.deepEqual(errors, []);
   });
 

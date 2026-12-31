@@ -41,6 +41,11 @@
         </div>
         <div id="resume-review" class="review" hidden></div>
         <div class="file-row">
+          <button id="download-profile-resume" class="small">Download profile resume PDF</button>
+          <button id="use-profile-resume" class="small">Use profile PDF for autofill</button>
+        </div>
+        <p class="muted small">The PDF uses your latest editable profile in a single-column format. Choose it for autofill to keep the PDF updated when you edit your profile, or download a copy whenever you need one.</p>
+        <div class="file-row">
           <strong>Cover letter</strong> <span id="cover-name" class="muted">none</span>
           <label class="file-btn">Choose file<input id="cover-file" type="file" accept=".pdf,.doc,.docx,.txt" hidden /></label>
           <button id="cover-clear" class="small">Remove</button>
@@ -208,6 +213,8 @@
     <script src="../src/shared/config.js"></script>
     <script src="../src/shared/profile-schema.js"></script>
     <script src="../src/shared/resume-parser.js"></script>
+    <script src="../src/shared/draft.js"></script>
+    <script src="../src/shared/pdf-writer.js"></script>
     <script src="../src/shared/docx-text.js"></script>
     <script src="../src/shared/claude-resume.js"></script>
     <script src="../src/shared/llm.js"></script>

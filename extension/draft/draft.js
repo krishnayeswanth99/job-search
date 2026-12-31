@@ -266,7 +266,9 @@ $('preview-letter').addEventListener('click', () => preview('coverLetter'));
 $('preview-refresh').addEventListener('click', () => preview(previewKind));
 $('btn-main').addEventListener('click', async () => {
   if (draft.status !== 'approved') return status('Approve it first.', true);
-  await chrome.storage.local.set({ resume: Object.assign({}, draft.files.resume, { name: draft.files.resume.name.replace(/-Resume-?.*\.pdf$/, '-Resume.pdf') }) });
+  const { profile } = await chrome.storage.local.get('profile');
+  const doc = JC.draft.resumeDoc(profile, draft);
+  await chrome.storage.local.set({ resume: Object.assign({}, draft.files.resume, { name: draft.files.resume.name.replace(/-Resume-?.*\.pdf$/, '-Resume.pdf') }), resumeText: JC.draft.resumeDocText(doc).slice(0, 40000) });
   status('Saved as your main resume: it is attached to applications that have no tailored draft.');
 });
 

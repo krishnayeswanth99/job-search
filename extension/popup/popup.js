@@ -274,20 +274,29 @@ $('btn-next').addEventListener('click', async () => {
   showResult(r && r.submit ? 'Last step' : 'No Next button', el('p', {}, (r && r.reason) || 'No Next button found.'), r);
 });
 
-$('btn-autofill').addEventListener('click', async () => {
-  $('btn-autofill').disabled = true;
-  const r = await send('autofill');
-  $('btn-autofill').disabled = false;
+async function fillApplication(fillMissing = false) {
+  $('btn-autofill').disabled = $('btn-fill-missing').disabled = true;
+  const r = await send('autofill', { fillMissing }).catch((error) => ({ ok: false, error: error.message || String(error) }));
+  $('btn-autofill').disabled = $('btn-fill-missing').disabled = false;
   if (!r || r.ok === false) return showResult('Autofill failed', el('p', {}, (r && r.error) || 'Unknown error'), r);
   const body = el('div', {},
     el('p', { class: 'ok' }, `Filled ${r.filledCount} field${r.filledCount === 1 ? '' : 's'}.`),
     r.corrected && r.corrected.length ? el('p', {}, `Corrected what the site's resume reader filled in: ${r.corrected.map((c) => c.label).join(', ')}. These stay as in your profile while you review (unless you edit them).`) : null,
     r.needsInput.length ? el('div', {}, el('strong', {}, `Needs your input (${r.needsInput.length}):`), el('ul', { class: 'plain' }, r.needsInput.map((f) => el('li', {}, f.label || '(unlabelled)', f.required ? ' *' : '', el('span', { class: 'muted' }, ` — ${f.reason}`))))) : null,
-    el('p', { class: 'muted' }, 'Review everything before you submit. Ask Claude to answer the custom questions.')
+    el('p', { class: 'muted' }, r.fillMissing ? 'Existing answers were preserved. Review the remaining questions before you submit.' : 'Review everything before you submit. Ask the AI to answer the custom questions.')
   );
-  showResult('Autofill', body, r);
+  showResult(fillMissing || r.fillMissing ? 'Filled missing fields' : 'Autofill', body, r);
   refreshAsk(true);
-});
+}
+$('btn-autofill').addEventListener('click', () => fillApplication());
+$('btn-fill-missing').addEventListener('click', () => fillApplication(true));
+async function renderCompanionMode() {
+  const { settings } = await chrome.storage.local.get('settings');
+  $('btn-autofill').textContent = settings?.companionMode ? 'Fill missing fields' : 'Autofill this application';
+  $('btn-fill-missing').hidden = !!settings?.companionMode;
+}
+renderCompanionMode();
+chrome.storage.onChanged.addListener((changes, area) => { if (area === 'local' && changes.settings) renderCompanionMode(); });
 
 $('btn-jobs').addEventListener('click', async () => {
   const r = await send('extractJobs');

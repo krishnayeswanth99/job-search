@@ -247,7 +247,7 @@
   }
 
   /** Prefer the matching existing record, then an empty record. Do not mix distinct jobs or schools. */
-  function groupForItem(gs, item, kind, used) {
+  function groupForItem(gs, item, kind, used, fillMissing = false) {
     const anchors = kind === 'exp' ? ['company', 'title'] : kind === 'edu' ? ['school', 'degree'] : ['language'];
     const identity = (g) => g.key || g.fields[0]?.f.ref;
     let best = -1;
@@ -265,6 +265,7 @@
         if (choices.some((candidate) => JC.rules.norm(candidate) === actual)) score++;
         else conflict = true;
       }
+      if (fillMissing && !score && g.fields.some((x) => x.f.hasValue)) continue;
       if (!conflict && score > bestScore) { best = index; bestScore = score; }
     }
     return best;
@@ -296,9 +297,13 @@
       const used = new Set();
       for (let i = 0; i < items.length; i++) {
         gs = groups(kind, JC.fields.scan());
-        let blockIndex = groupForItem(gs, items[i], kind, used);
+        let blockIndex = groupForItem(gs, items[i], kind, used, ctx.fillMissing);
         // Some forms only enable Add after the previous entry is complete. Fill each entry before adding the next.
         if (blockIndex < 0) {
+          if (ctx.fillMissing && gs.some((g) => !used.has(g.key || g.fields[0]?.f.ref) && g.fields.some((x) => x.f.hasValue) && !items.some((item) => groupForItem([g], item, kind, new Set(), true) === 0))) {
+            needsInput.push({ label: name, reason: 'An existing history entry could not be matched to your profile. Review it before adding more entries.' });
+            continue;
+          }
           let b = addButton(kind);
           for (let w = 0; !b && i > 0 && w < 4; w++) { await sleep(250); b = addButton(kind); }
           if (!b) {
@@ -321,10 +326,11 @@
             break;
           }
           added++;
-          blockIndex = groupForItem(gs, items[i], kind, used);
+          blockIndex = groupForItem(gs, items[i], kind, used, ctx.fillMissing);
           if (blockIndex < 0) { needsInput.push({ label: name, reason: 'Could not identify a matching new history entry' }); break; }
         }
         const blockId = gs[blockIndex].key || gs[blockIndex].fields[0]?.f.ref;
+        const existingRecord = ctx.fillMissing && gs[blockIndex].fields.some((x) => x.f.hasValue);
         used.add(blockId);
         // Re-scan after each field: degree choices and current-employment toggles can reveal or re-render fields.
         const processed = new Set();
@@ -339,6 +345,7 @@
           processed.add(signature(x));
           const v = valueFor(kind, items[i], x.part, x.f, x.datePart);
           const d = JC.fields.describe(x.f);
+          if (ctx.fillMissing && (x.f.hasValue || (existingRecord && x.f.type === 'checkbox'))) continue;
           if (v === null) {
             if (x.f.required && !x.f.hasValue && !(x.part === 'end' && items[i].current)) needsInput.push(Object.assign(d, { reason: `${secName} ${i + 1}: no ${x.part} in profile` }));
             continue;
@@ -405,6 +412,7 @@
     const container = box.el.closest('[data-automation-id^="formField"]') || box.el.parentElement;
     const pills = () => [...(container ? container.querySelectorAll('[data-automation-id="selectedItem"], [data-automation-id="selectedItemList"] li') : [])].map((e) => clean(e.innerText));
     const before = pills();
+    if (ctx?.fillMissing && (before.length || box.hasValue)) return [];
     const added = [];
     for (const s of list) {
       const have = pills().map((h) => h.toLowerCase());

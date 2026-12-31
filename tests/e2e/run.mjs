@@ -311,6 +311,43 @@ try {
     assert.ok(needs.includes('What is your favorite robot?'), JSON.stringify(needs));
     assert.ok(needs.some((l) => /privacy policy/.test(l)));
   });
+  await check('companion autofill: preserves another autofill’s values, fills blanks and pauses automatic filling', async () => {
+    const saved = await ext.evaluate(() => chrome.storage.local.get('settings'));
+    const p = await open('https://job-boards.greenhouse.io/globex/jobs/77');
+    try {
+      await ext.evaluate(() => chrome.storage.local.set({ settings: { companionMode: true, aiCheck: false, aiAnswer: false, autoFillOpened: true, autoNext: true } }));
+      await p.evaluate(() => {
+        first_name.value = 'Simplify first name';
+        email.value = 'other@example.com';
+        q4.value = 'Answer from the other extension';
+        q2.selectedIndex = 2;
+      });
+      const r = await bridge(p, () => window.jobCopilot.autofill({ overwrite: true }));
+      assert.equal(r.ok, true, r.error);
+      assert.equal(r.fillMissing, true);
+      assert.deepEqual(await p.evaluate(() => ({ name: first_name.value, last: last_name.value, email: email.value, answer: q4.value, auth: q2.selectedIndex, resume: resume.files.length, submitted: !!window.__submitted })), { name: 'Simplify first name', last: 'Lovelace', email: 'other@example.com', answer: 'Answer from the other extension', auth: 2, resume: 0, submitted: false });
+      assert.ok(r.needsInput.some(f => /resume upload may reparse/i.test(f.reason)));
+      // The old profile-value guard must stay off, including after the other extension changes a field.
+      await p.evaluate(() => { last_name.value = 'Simplify updated last'; });
+      await p.waitForTimeout(2200);
+      assert.equal(await p.inputValue('#last_name'), 'Simplify updated last');
+      const tabId = await ext.evaluate(async url => (await chrome.tabs.query({ url }))[0].id, p.url());
+      await ext.evaluate(async id => { await chrome.storage.session.set({ ['applying:' + id]: { key: 'companion-test' } }); chrome.tabs.reload(id); }, tabId);
+      await p.waitForFunction(() => window.jobCopilot?.installed && document.getElementById('first_name')?.value === '');
+      await p.waitForTimeout(2500);
+      assert.equal(await p.inputValue('#first_name'), '', 'automatic autofill stays paused');
+      await ext.evaluate(async s => { await chrome.storage.local.set({ settings: { ...s.settings, companionMode: false, aiCheck: false, aiAnswer: false } }); }, saved);
+      await p.evaluate(() => { first_name.value = 'Simplify one-off'; });
+      const oneOff = await bridge(p, () => window.jobCopilot.autofill({ fillMissing: true, overwrite: true }));
+      assert.equal(oneOff.fillMissing, true);
+      assert.equal(await p.inputValue('#first_name'), 'Simplify one-off');
+      assert.equal(await p.inputValue('#last_name'), 'Lovelace');
+    } finally {
+      await ext.evaluate(async s => { if (s.settings === undefined) await chrome.storage.local.remove('settings'); else await chrome.storage.local.set(s); }, saved);
+      await p.close();
+    }
+  });
+
   await check('autofill: annual vs hourly pay, ranges, ambiguous pay left for the user', async () => {
     const v = await gh.evaluate(() => ({ sal: sal.value, rate: rate.value, band: payband.selectedOptions[0].text, pay: pay.value, cur: cur.value }));
     assert.deepEqual(v, { sal: '175000', rate: '85', band: '$150,001 - $200,000', pay: '', cur: '' });

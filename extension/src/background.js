@@ -248,7 +248,8 @@ function scheduleAutofill(tabId, openerTabId, pageKey) {
   // the form's question labels, since some systems keep the same URL path across steps.
   const attempt = async (n) => {
     const { settings } = await chrome.storage.local.get('settings');
-    if (settings && settings.autoFillOpened === false) return;
+    const companionKey = 'companion:' + tabId;
+    if (settings?.autoFillOpened === false || settings?.companionMode || (await chrome.storage.session.get(companionKey))[companionKey]) return;
     let tab;
     try {
       tab = await chrome.tabs.get(tabId);
@@ -290,6 +291,8 @@ function scheduleAutofill(tabId, openerTabId, pageKey) {
     const sig = tabId + '|' + ((scan && scan.fields) || []).map((f) => f.label).slice(0, 12).join('|');
     if (autofillDone.has(sig)) return;
     autofillDone.add(sig);
+    const { settings: latestSettings } = await chrome.storage.local.get('settings');
+    if (latestSettings?.companionMode || latestSettings?.autoFillOpened === false || (await chrome.storage.session.get(companionKey))[companionKey]) return;
     const r = await runCommand(tabId, 'autofill', {}, 'popup').catch((e) => ({ ok: false, error: String(e) }));
     debugAdd(tabId, { type: 'extension-step', detail: { step: 'auto-filled application page', page: pageKey || tab.url, filled: r && r.filledCount, needsInput: r && r.needsInput && r.needsInput.length, error: r && r.error } });
     if (openerTabId) recAdd(openerTabId, { type: 'extension-step', detail: { step: 'autofilled employer form', tabId, filled: r && r.filledCount, needsInput: r && r.needsInput && r.needsInput.length, error: r && r.error } });
@@ -307,7 +310,8 @@ function scheduleAutofill(tabId, openerTabId, pageKey) {
 const advanced = new Map(); // tabId -> pages advanced (a cap against loops)
 async function maybeContinue(tabId, r) {
   const { settings } = await chrome.storage.local.get('settings');
-  if (settings && settings.autoNext === false) return;
+  const companionKey = 'companion:' + tabId;
+  if (r.fillMissing || settings?.autoNext === false || settings?.companionMode || (await chrome.storage.session.get(companionKey))[companionKey]) return;
   // Job boards' own forms (Easy Apply, 1-Click Apply): their "Continue" may submit right away.
   const tab = await chrome.tabs.get(tabId).catch(() => null);
   const portal = tab && tab.url ? self.JC.portalForHost(new URL(tab.url).hostname) : null;
@@ -432,7 +436,7 @@ chrome.tabs.onUpdated.addListener((tabId, info, tab) => {
 // address is often the real application link, so keep it, reported as detect().flashedTabs.
 const flashedTabs = new Map(); // openerTabId -> [{ url, openedAt, closedAt }]
 chrome.tabs.onRemoved.addListener((tabId) => {
-  chrome.storage.session.remove(['fill:' + tabId, 'ai-answer:' + tabId]).catch(() => {});
+  chrome.storage.session.remove(['fill:' + tabId, 'ai-answer:' + tabId, 'companion:' + tabId]).catch(() => {});
   aiAnswerPending.delete(tabId);
   aiAnswerActive.delete(tabId);
   verified.delete(tabId);
@@ -826,7 +830,7 @@ function startAnswer(tabId, options = {}) {
   return pending;
 }
 
-async function answerOpen(tabId, { manual = false, needsInput, url, choice = 'selected' } = {}) {
+async function answerOpen(tabId, { manual = false, needsInput, url, choice = 'selected', fillMissing = false } = {}) {
   const { settings, profile, resumeText } = await chrome.storage.local.get(['settings', 'profile', 'resumeText']);
   if (!profile) return { ok: false, answered: 0, error: 'Add your profile in options first.' };
   if (!manual && (settings && (settings.aiAnswer === false || settings.llm?.provider === 'rules'))) return { ok: true, answered: 0 };
@@ -904,7 +908,7 @@ async function answerOpen(tabId, { manual = false, needsInput, url, choice = 'se
     const current = new Set(self.JC.ask.autoQuestionsFrom(beforeFill.fields).map((q) => q.id));
     overrides = Object.fromEntries(Object.entries(overrides).filter(([id]) => current.has(id)));
     if (Object.keys(overrides).length) {
-      const fill = await runCommand(tabId, 'autofill', { overrides, overrideSource: 'ai', aiPass: true }, 'popup');
+      const fill = await runCommand(tabId, 'autofill', { overrides, overrideSource: 'ai', aiPass: true, fillMissing }, 'popup');
       result.answered = result.filledCount = (fill && fill.filledCount) || 0;
       if (!fill || !fill.ok) result.problems.push((fill && fill.error) || 'Could not fill the answers.');
     }
@@ -940,6 +944,12 @@ async function runCommand(tabId, cmd, payload, origin) {
     }
   }
   if (cmd === 'autofill') {
+    const { settings } = await chrome.storage.local.get('settings');
+    const companionKey = 'companion:' + tabId;
+    const explicit = payload.fillMissing;
+    if (!payload.aiPass && explicit === true && !settings?.companionMode) await chrome.storage.session.set({ [companionKey]: true });
+    else if (!payload.aiPass && explicit === false) await chrome.storage.session.remove(companionKey);
+    payload.fillMissing = explicit === true || !!settings?.companionMode || !!(await chrome.storage.session.get(companionKey))[companionKey];
     // Skills pickers rank skills by the job description: give it the one kept with the application.
     const kept = await getApplying(tabId);
     if (!payload.jobDesc && kept && kept.description) payload.jobDesc = kept.description;
@@ -950,7 +960,7 @@ async function runCommand(tabId, cmd, payload, origin) {
   if (cmd === 'autofill') {
     const tab = await chrome.tabs.get(tabId).catch(() => ({}));
     debugAdd(tabId, { type: 'autofill', url: tab.url, from: origin, ok: out.ok, error: out.error, filled: out.filledCount, needsInput: (out.needsInput || []).map((f) => `${(f.label || '').slice(0, 80)} (${f.reason})`).slice(0, 30), corrected: (out.corrected || []).map((c) => c.label), parseWaitMs: out.parseWaitMs });
-    if (out.review && out.review.length) aiCheck(tabId, out.review); // runs on its own, after the reply
+    if (!payload.fillMissing && out.review && out.review.length) aiCheck(tabId, out.review); // runs on its own, after the reply
     if (!payload.aiPass && out.verify && out.verify.length) aiVerify(tabId, out.verify);
     delete out.review;
     delete out.verify;
@@ -980,7 +990,8 @@ async function runCommand(tabId, cmd, payload, origin) {
         },
       })
       .catch(() => {});
-    if (!payload.aiPass && out.ok && origin !== 'bridge') startAnswer(tabId, { needsInput: out.needsInput || [], url: tab.url });
+    out.fillMissing = payload.fillMissing;
+    if (!payload.aiPass && out.ok && origin !== 'bridge') startAnswer(tabId, { needsInput: out.needsInput || [], url: tab.url, fillMissing: payload.fillMissing });
     // Never return profile values to the page bridge.
     if (origin === 'bridge') out.filled = (out.filled || []).map((f) => Object.assign({}, f, { value: undefined }));
   } else if (out && out.ok === false && out.error) {

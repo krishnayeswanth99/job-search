@@ -216,7 +216,7 @@
         if (f.type === 'checkbox' || f.type === 'radio') f.hasValue = el.checked;
         else if (f.type === 'file') f.hasValue = !!(el.files && el.files.length);
         else if (f.type === 'listbox') f.hasValue = !f.listboxEmpty;
-        else f.hasValue = !!f.picked || !!String(el.value || '').trim() && !(f.type === 'select' && el.selectedIndex <= 0 && !el.value);
+        else f.hasValue = !!f.picked || !!String(el.value || '').trim() && !(f.type === 'select' && (el.selectedIndex < 0 || PLACEHOLDER_TEXT.test(clean(el.selectedOptions[0]?.text))));
       }
       f.ref = ref(el);
       if (f.els) f.els.forEach(ref);

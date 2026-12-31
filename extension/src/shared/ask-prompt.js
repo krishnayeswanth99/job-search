@@ -49,7 +49,7 @@
   function autoQuestionsFrom(fields) {
     return questionsFrom(fields).filter((q) => {
       const f = (fields || []).find((x) => x.ref === q.id) || {};
-      return !NOT_AUTOMATIC.test(q.label) && !['desiredPay', 'currentPay', 'desiredSalary', 'desiredHourlyRate', 'coverLetterText', 'region', 'country', 'state', 'preferredRegion', 'regionQuestion'].includes(f.profileKey) && !/^consent/.test(f.reason || '');
+      return !NOT_AUTOMATIC.test(q.label) && !['desiredPay', 'currentPay', 'desiredSalary', 'desiredHourlyRate', 'coverLetterText', 'region', 'country', 'state', 'preferredRegion', 'regionQuestion'].includes(f.profileKey) && !/^(consent|choose the resume source manually|unchecked checkbox)/i.test(f.reason || '');
     });
   }
 

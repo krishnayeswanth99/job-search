@@ -331,7 +331,7 @@ function saveSettingsPatch(patch) {
 async function renderSettings() {
   const { settings } = await chrome.storage.local.get('settings');
   const s = Object.assign({}, JC.DEFAULT_SETTINGS, settings || {});
-  for (const k of ['bridgeEnabled', 'bridgeAutofill', 'showBadge', 'rememberAnswers', 'answerAppliedPrompt', 'autoContinue', 'autoFillOpened', 'profileWins', 'learnFromOtherAutofill', 'aiCheck', 'autoNext', 'openSidePanel', 'aiAnswer']) {
+  for (const k of ['bridgeEnabled', 'bridgeAutofill', 'showBadge', 'rememberAnswers', 'answerAppliedPrompt', 'autoContinue', 'autoFillOpened', 'companionMode', 'profileWins', 'learnFromOtherAutofill', 'aiCheck', 'autoNext', 'openSidePanel', 'aiAnswer']) {
     $(k).checked = !!s[k];
     $(k).onchange = async () => {
       await saveSettingsPatch({ [k]: $(k).checked });

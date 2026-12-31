@@ -49,13 +49,13 @@
     return el.value || '';
   }
 
-  function capture() {
+  function capture(companion = JC.autofill.isCompanionPass()) {
     const fields = JC.fields.scan();
     if (!JC.fields.looksLikeApplication(fields) && !fields.some((f) => !f.key)) return [];
     const items = [];
     for (const f of fields) {
       if (['file', 'password', 'hidden', 'email', 'tel'].includes(f.type)) continue;
-      if (JC.autofill.isUneditedDraft(f)) continue;
+      if (JC.autofill.isUneditedDraft(f) || (companion && !JC.autofill.wasEdited(f))) continue;
       // Only questions the profile can't answer: custom questions, plus per-skill "years with X".
       const chosenRegion = ['region', 'preferredRegion', 'regionQuestion'].includes(f.key) && JC.autofill.wasTouched(f);
       if (f.key && !chosenRegion && !(f.key === 'yearsExperience' && /\bwith\b|\busing\b|\bin\b/i.test(f.label || ''))) continue;
@@ -74,7 +74,7 @@
     try {
       const { settings } = await chrome.storage.local.get('settings');
       if (settings && settings.rememberAnswers === false) return;
-      const items = capture();
+      const items = capture(!!settings?.companionMode || JC.autofill.isCompanionPass());
       if (!items.length) return;
       const key = JSON.stringify(items);
       if (key === lastSent) return;

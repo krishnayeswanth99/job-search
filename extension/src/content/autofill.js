@@ -224,7 +224,14 @@
    *   overrides  { [ref|label|profileKey]: value }   answers supplied by Claude
    *   overwrite  replace fields that already have a value (default false)
    */
+  let preserveExisting = false;
   async function autofill(opts) {
+    if (!opts.onlyOverrides) preserveExisting = opts.fillMissing === true;
+    const fillMissing = opts.fillMissing === true || (opts.onlyOverrides && preserveExisting);
+    if (fillMissing) {
+      opts = { ...opts, overwrite: false, profileWins: false };
+      clearInterval(guardTimer);
+    }
     const profile = JC.normalizeProfile(opts.profile);
     userCountry = (profile.personal || {}).country || '';
     userState = (profile.personal || {}).state || '';
@@ -235,6 +242,7 @@
     const combos = [];
     const files = opts.files || {};
     const keepFile = (f, kind) => {
+      if (fillMissing && (f.hasValue || f.el.files?.length)) return true;
       if (!f.hasValue || opts.overwrite) return false;
       const approved = opts.approvedFiles && opts.approvedFiles[kind];
       if (!approved) return true;
@@ -253,6 +261,7 @@
     // 1) Upload files first: many sites (iCIMS, Lever, Workday, Ashby) parse the resume and fill the
     //    form themselves. Let them finish, then fill from the profile, so the profile has the last word.
     let fields = JC.fields.scan();
+    const hasExistingAnswers = fillMissing && fields.some((f) => f.type !== 'file' && f.hasValue);
     const fileDone = new Set();
     let attached = false;
     for (const f of fields.filter((x) => x.type === 'file' && !opts.onlyOverrides)) {
@@ -261,6 +270,7 @@
       const kind = f.key === 'coverLetter' ? 'coverLetter' : f.key === 'resume' ? 'resume' : null;
       if (!kind) needsInput.push(Object.assign(d, { reason: 'unrecognized file upload' }));
       else if (keepFile(f, kind)) skipped.push(Object.assign(d, { reason: 'already has a file' }));
+      else if (fillMissing && hasExistingAnswers && kind === 'resume') needsInput.push(Object.assign(d, { reason: 'Resume upload may reparse existing answers. Attach it manually if needed.' }));
       else if (files[kind] && attachFile(f.el, files[kind])) {
         filled.push(Object.assign(d, { source: kind, value: files[kind].name }));
         if (kind === 'resume') attached = true;
@@ -278,8 +288,16 @@
       if (opts.onlyOverrides && (!opts.overrides || !Object.hasOwn(opts.overrides, f.ref) || f.hasValue || f.type === 'file' || R.isIdentityField(f.key, f.label))) continue;
       if (f.type === 'file' && fileDone.has(f.ref)) continue;
       if (inSection(f)) continue;
+      if (fillMissing && (!f.el.isConnected || JC.fields.scan().find((field) => field.ref === f.ref)?.hasValue)) {
+        skipped.push(Object.assign(JC.fields.describe(f), { reason: 'existing answer kept' }));
+        continue;
+      }
       const d = JC.fields.describe(f);
       try {
+        if (fillMissing && hasExistingAnswers && f.type === 'checkbox' && (!f.els || f.els.length === 1) && f.key !== 'consent') {
+          if (!f.hasValue) needsInput.push(Object.assign(d, { reason: 'Unchecked checkbox: confirm manually in companion mode' }));
+          continue;
+        }
         if (f.key === 'consent') {
           if (!f.hasValue) needsInput.push(Object.assign(d, { reason: 'consent / acknowledgement: confirm with the user' }));
           continue;
@@ -300,7 +318,7 @@
         let r = null;
         // A preselected "No thanks, I'll fill it in manually" / "Use LinkedIn" doesn't count as answered.
         const sourceNotUpload =
-          f.key === 'resumeSource' && f.hasValue && files.resume && (() => {
+          !fillMissing && f.key === 'resumeSource' && f.hasValue && files.resume && (() => {
             const i = R.chooseResumeSource(f.options || (f.el && f.el.options ? [...f.el.options].map((o) => ({ text: o.text, value: o.value })) : []));
             return i >= 0 && (f.els ? !(f.els[i] && f.els[i].checked) : f.el.selectedIndex !== i);
           })();
@@ -321,6 +339,10 @@
           corrected.push({ label: f.label, site: String(site).slice(0, 80) });
         }
         r = r || resolve(f, profile, opts.overrides, opts.resumeText);
+        if (fillMissing && hasExistingAnswers && f.key === 'resumeSource') {
+          needsInput.push(Object.assign(d, { reason: 'Choose the resume source manually to preserve existing answers' }));
+          continue;
+        }
         if (f.key === 'resumeSource' && !files.resume) {
           needsInput.push(Object.assign(d, { reason: 'how to give your resume: no resume stored in Job Copilot, choose by hand' }));
           continue;
@@ -370,6 +392,7 @@
     }
     // Custom dropdowns: open, type to filter, click the matching option.
     for (const { f, d, r } of combos) {
+      if (fillMissing && (!f.el.isConnected || JC.fields.scan().find((field) => field.ref === f.ref)?.hasValue)) { skipped.push(Object.assign(d, { reason: 'existing answer kept' })); continue; }
       let res = { ok: false, seen: [] };
       try {
         res = await fillCombobox(f.el, choices(f.key, r.value), f.key);
@@ -395,7 +418,7 @@
     // Repeatable sections: Add entries and fill them from the profile's work history and schools.
     if (JC.sections && opts.sections !== false && !opts.onlyOverrides) {
       try {
-        const sec = await JC.sections.fill(profile, { jobDesc: opts.jobDesc, resumeText: opts.resumeText });
+        const sec = await JC.sections.fill(profile, { jobDesc: opts.jobDesc, resumeText: opts.resumeText, fillMissing });
         for (const x of sec.filled.filter((y) => y.failed)) needsInput.push({ label: x.label, selector: x.selector, type: 'text', reason: 'skills picker: ' + x.failed });
         sec.filled = sec.filled.filter((y) => !y.failed && (!y.added || y.added.length));
         const done = new Set(sec.filled.map((x) => x.selector));
@@ -408,7 +431,7 @@
     }
     // Choosing "upload a resume" (Taleo, SuccessFactors…) reveals a follow-up choice and then the
     // file box: answer those as they appear, up to three rounds.
-    for (let round = 0; round < 3 && filled.some((x) => x.profileKey === 'resumeSource' && !x._followed); round++) {
+    for (let round = 0; round < 3 && !fillMissing && filled.some((x) => x.profileKey === 'resumeSource' && !x._followed); round++) {
       filled.forEach((x) => x.profileKey === 'resumeSource' && (x._followed = true));
       await sleep(1200);
       for (const f of JC.fields.scan()) {
@@ -466,6 +489,7 @@
    * Fields you've touched are left alone.
    */
   function applyReview(fixes, profile) {
+    if (preserveExisting) return { changed: [], flagged: [] };
     profile = JC.normalizeProfile(profile);
     const changed = [];
     const flagged = [];
@@ -560,6 +584,8 @@
 
   // Fields the user has typed in, picked or pasted into: never touched again by the guard.
   const touched = new WeakSet();
+  const edited = new WeakSet();
+  function wasEdited(f) { return edited.has(f.el) || (f.els || []).some((el) => edited.has(el)); }
   function wasTouched(f) {
     return touched.has(f.el) || (f.els || []).some((el) => touched.has(el));
   }
@@ -568,7 +594,11 @@
       document.addEventListener(
         type,
         (e) => {
-          if (e.isTrusted && e.target && e.target.nodeType === 1) touched.add(e.target.closest('input, select, textarea') || e.target);
+          if (e.isTrusted && e.target && e.target.nodeType === 1) {
+            const target = e.target.closest('input, select, textarea') || e.target;
+            touched.add(target);
+            if (type === 'input' || type === 'change') edited.add(target);
+          }
         },
         true
       );
@@ -581,6 +611,9 @@
    * edits it. Corrections are logged in the debug log.
    */
   let guardTimer = null;
+  if (typeof chrome !== 'undefined' && chrome.storage?.onChanged) chrome.storage.onChanged.addListener((changes, area) => {
+    if (area === 'local' && changes.settings?.newValue?.companionMode) { preserveExisting = true; clearInterval(guardTimer); }
+  });
   const unguard = new WeakSet(); // cleared on the on-device check's advice: don't put it back
   const regard = new WeakMap(); // refilled on its advice: keep this value instead
   function guard(list, ms) {
@@ -867,5 +900,5 @@
     return { ok: true };
   }
 
-  JC.autofill = { autofill, fillOne, attachFile, setValue, setText, fillSelect, fillCombobox, fillGroup, applyReview, wasTouched, isUneditedDraft };
+  JC.autofill = { autofill, fillOne, attachFile, setValue, setText, fillSelect, fillCombobox, fillGroup, applyReview, wasTouched, wasEdited, isUneditedDraft, isCompanionPass: () => preserveExisting };
 })(typeof globalThis !== 'undefined' ? globalThis : self);

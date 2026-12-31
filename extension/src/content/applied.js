@@ -22,9 +22,6 @@
   }
 
   function check() {
-    const text = visibleText();
-    const m = text.match(DONE_TEXT);
-    if (!m) return { confirmed: false };
     let recentSubmit = 0;
     try {
       recentSubmit = Number(sessionStorage.getItem(KEY) || 0);
@@ -32,9 +29,12 @@
       /* storage blocked */
     }
     const afterSubmit = Date.now() - recentSubmit < 120000;
-    // A confirmation URL, or confirmation text shortly after the user submitted.
-    if (DONE_URL.test(location.href) || afterSubmit) return { confirmed: true, text: m[0], url: location.href, afterSubmit };
-    return { confirmed: false, maybe: m[0] };
+    // A normal job page cannot confirm a submission. Avoid reading innerText (which can
+    // force layout and font loading) until the URL or a recent submit gives us a reason.
+    if (!DONE_URL.test(location.href) && !afterSubmit) return { confirmed: false };
+    const m = visibleText().match(DONE_TEXT);
+    if (!m) return { confirmed: false };
+    return { confirmed: true, text: m[0], url: location.href, afterSubmit };
   }
 
   function report(res) {

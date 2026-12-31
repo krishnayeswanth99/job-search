@@ -30,10 +30,10 @@ test('draft keeps only supported facts; approved drafts fill the profile', () =>
     notes: [],
   });
   const d = JC.draft.fromModel(reply, profile, { key: 'k', title: 'ML Engineer', company: 'Acme' }, '');
-  assert.equal(JSON.stringify(d.experience[0].bullets), JSON.stringify(['Built PyTorch forecasting for 40 warehouses, cutting stockouts 18%']));
+  assert.equal(JSON.stringify(d.experience[0].bullets), JSON.stringify(['Built PyTorch forecasting for 40 warehouses, cutting stockouts 18%', 'Built forecasting models that cut stockouts 18%.']));
   assert.equal(d.experience[1].bullets[0], 'Built Tableau dashboards.'); // not tailored: your own bullet
   assert.equal(d.experience[0].company, 'Acme Robotics');
-  assert.equal(JSON.stringify(d.skills), JSON.stringify(['PyTorch']));
+  assert.equal(JSON.stringify(d.skills), JSON.stringify(['PyTorch', 'Python', 'SQL']));
   assert.ok(d.warnings.some((w) => /numbers/.test(w)));
   assert.equal(JC.draft.applyToProfile(profile, d).experience[0].description, profile.experience[0].description); // not approved yet
   const p2 = JC.draft.applyToProfile(profile, Object.assign({}, d, { status: 'approved' }));
@@ -135,4 +135,24 @@ test('resume reimport updates matching roles, adds new roles and preserves exist
   const doc = JC.draft.resumeDoc({ ...profile, experience: merged });
   assert.match(JC.draft.resumeDocText(doc), /Built an inference service/);
   assert.equal(Buffer.from(JC.pdf.resume(doc)).subarray(0, 8).toString(), '%PDF-1.4');
+});
+
+
+test('tailoring preserves omitted achievements, skills and roles even when a model returns a short draft', () => {
+  const bullets = Array.from({ length: 12 }, (_, i) => `Maintained service ${i + 1}.`);
+  const skills = ['Python', ...Array.from({ length: 20 }, (_, i) => `Skill ${i + 1}`)];
+  const longProfile = JC.normalizeProfile({ ...profile, work: { skills: skills.join(', ') }, experience: [
+    { ...profile.experience[0], description: bullets.join('\n') },
+    profile.experience[1],
+  ] });
+  const job = { title: 'Engineer', description: 'Python services' };
+  const shortReply = { summary: 'Engineer', experience: [{ job: 0, bulletOrder: [11, 11, -1, 100], bullets: [bullets[11].toLowerCase()] }], skills: ['Python'], notes: [] };
+  for (const d of [JC.draft.fromModel(shortReply, longProfile, job, '', { resume: true }), JC.draft.fromProfile(longProfile, job, '', { resume: true })]) {
+    assert.equal(d.experience.length, 2);
+    assert.equal(d.experience[0].bullets.length, bullets.length);
+    for (const bullet of bullets) assert.ok(d.experience[0].bullets.includes(bullet));
+    assert.equal(d.skills.length, skills.length);
+    assert.equal(d.experience[1].bullets[0], 'Built Tableau dashboards.');
+  }
+  assert.equal(JC.draft.fromModel(shortReply, longProfile, job, '', { resume: true }).experience[0].bullets[0], bullets[11]);
 });

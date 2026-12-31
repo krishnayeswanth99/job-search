@@ -1095,6 +1095,34 @@ try {
       await pg.click('#preview-resume');
       await pg.waitForSelector('#preview-pages:not([hidden]) canvas', { timeout: 15000 }).catch(async () => { throw new Error(await pg.textContent('#preview-status')); });
       assert.match(await pg.textContent('#preview-status'), /Resume · 1 page/);
+      assert.ok(await pg.locator('#ats-check').isVisible());
+      const atsSummary = await pg.textContent('#ats-summary');
+      const recovered = atsSummary.match(/(\d+) of (\d+) resume items recovered/);
+      assert.ok(recovered && recovered[1] === recovered[2], atsSummary + ' / ' + await pg.textContent('#ats-findings'));
+      assert.match(atsSummary, /Text fits within the page margins/);
+      assert.match(await pg.textContent('#ats-text'), /Improved forecasting by 18%/);
+      const longResume = await pg.evaluate(async () => {
+        const doc = { name: 'Ada Lovelace', contact: ['https://example.com/' + 'W'.repeat(180)], summary: 'Data scientist.', experience: Array.from({ length: 4 }, (_, i) => ({
+          heading: `Senior Data Scientist — ${'Very Long Company Name '.repeat(5)}${i}`, meta: 'Very Long Location Name, United States · 2021 – Present',
+          bullets: Array.from({ length: 12 }, (_, j) => `Achievement ${i}.${j}: ` + 'Designed scalable forecasting systems that supported reliable data analytics and reporting. '.repeat(3).trim()),
+        })), education: [], skills: ['Python', 'SQL'], languages: '' };
+        const pdfjs = await import('../vendor/pdfjs/pdf.min.mjs');
+        pdfjs.GlobalWorkerOptions.workerSrc = chrome.runtime.getURL('vendor/pdfjs/pdf.worker.min.mjs');
+        const loading = pdfjs.getDocument({ data: JC.pdf.resume(doc), isEvalSupported: false, useSystemFonts: true, useWasm: false });
+        try {
+          const pdf = await loading.promise;
+          const pages = [];
+          for (let i = 1; i <= pdf.numPages; i++) {
+            const page = await pdf.getPage(i);
+            pages.push({ bounds: page.view, items: (await page.getTextContent()).items });
+          }
+          return { pages: pdf.numPages, ...JC.ats.check({ doc, pages }) };
+        } finally { await loading.destroy(); }
+      });
+      assert.ok(longResume.pages > 1);
+      assert.deepEqual(longResume.missing, []);
+      assert.deepEqual(longResume.overflow, []);
+
       const nonwhite = await pg.locator('#preview-pages canvas').first().evaluate((canvas) => {
         const pixels = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data;
         return pixels.some((value, i) => i % 4 !== 3 && value < 200);

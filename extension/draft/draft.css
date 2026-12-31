@@ -27,3 +27,10 @@ button:disabled { opacity: 0.6; cursor: default; }
 .preview-pages[hidden] { display: none; }
 .preview-pages canvas { display: block; max-width: 100%; height: auto; background: #fff; box-shadow: 0 2px 7px #0002; }
 button[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); font-weight: 600; }
+
+.ats-check { padding: 10px 12px; margin: 10px 0; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); }
+.ats-check h3 { font-size: 14px; margin: 0 0 6px; }
+.ats-check p { margin: 4px 0; }
+.ats-check ul { padding-left: 20px; margin: 6px 0; overflow-wrap: anywhere; }
+.ats-check pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 280px; overflow: auto; font-size: 12px; }
+.ats-check summary { cursor: pointer; color: var(--accent); }

@@ -13,6 +13,7 @@
 
   // Helvetica glyph widths (1/1000 em) for ASCII 32..126.
   const W = [278, 278, 355, 556, 556, 889, 667, 191, 333, 333, 389, 584, 278, 333, 278, 278, 556, 556, 556, 556, 556, 556, 556, 556, 556, 556, 278, 278, 584, 584, 584, 556, 1015, 667, 667, 722, 722, 667, 611, 778, 722, 278, 500, 667, 556, 833, 722, 778, 667, 778, 722, 667, 611, 722, 667, 944, 667, 667, 611, 278, 278, 278, 469, 556, 333, 556, 556, 500, 556, 556, 278, 556, 556, 222, 222, 500, 222, 833, 556, 556, 556, 556, 333, 500, 278, 556, 500, 722, 500, 500, 500, 334, 260, 334, 584];
+  const WB = [278,333,474,556,556,889,722,238,333,333,389,584,278,333,278,278,556,556,556,556,556,556,556,556,556,556,333,333,584,584,584,611,975,722,722,722,722,667,611,778,722,278,556,722,611,833,722,778,667,778,722,667,611,722,667,944,667,667,611,333,278,333,584,556,333,556,611,556,611,556,333,611,611,278,278,556,278,889,611,611,611,611,389,556,333,611,556,778,556,556,500,389,280,389,584];
   // Characters outside ASCII that WinAnsiEncoding has (curly quotes, dashes, bullet, Latin-1).
   const WIN = { '•': 149, '–': 150, '—': 151, '‘': 145, '’': 146, '“': 147, '”': 148, '…': 133, '€': 128 };
 
@@ -35,9 +36,9 @@
     let w = 0;
     for (let i = 0; i < s.length; i++) {
       const c = s.charCodeAt(i);
-      w += c >= 32 && c <= 126 ? W[c - 32] : c === 149 ? 350 : 556;
+      w += c >= 32 && c <= 126 ? (bold ? WB : W)[c - 32] : c === 149 ? 350 : 1000;
     }
-    return (w * size * (bold ? 1.06 : 1)) / 1000;
+    return (w * size) / 1000;
   };
   const esc = (s) => s.replace(/\\/g, '\\\\').replace(/\(/g, '\\(').replace(/\)/g, '\\)');
 
@@ -45,13 +46,21 @@
     const out = [];
     for (const para of String(text || '').replace(/\r\n?/g, '\n').split('\n')) {
       let line = '';
-      for (const word of enc(para).split(/ +/)) {
-        const t = line ? line + ' ' + word : word;
-        if (width(t, size, bold) <= maxW || !line) line = t;
-        else {
-          out.push(line);
-          line = word;
+      for (let word of enc(para).trim().split(/ +/)) {
+        const combined = line ? line + ' ' + word : word;
+        if (width(combined, size, bold) <= maxW) {
+          line = combined;
+          continue;
         }
+        if (line) out.push(line);
+        // Long URLs and other unbroken strings must still fit within the page.
+        while (width(word, size, bold) > maxW) {
+          let end = 1;
+          while (end < word.length && width(word.slice(0, end + 1), size, bold) <= maxW) end++;
+          out.push(word.slice(0, end));
+          word = word.slice(end);
+        }
+        line = word;
       }
       out.push(line);
     }
@@ -76,38 +85,63 @@
     const need = (h) => {
       if (y - h < M) newPage();
     };
-    for (const b of blocks) {
+    const capacity = PH - 2 * M;
+    const layout = blocks.map((b) => {
       const size = b.size || 10.5;
       const lead = size * 1.32;
-      if (b.gap) y -= b.gap;
-      if (b.t === 'rule') {
-        need(6);
-        ops.push(`0.6 w ${M} ${y.toFixed(1)} m ${PW - M} ${y.toFixed(1)} l S`);
-        y -= 8;
-        continue;
-      }
+      const gap = b.gap || 0;
+      if (b.t === 'rule') return { ...b, gap, height: 8, minimum: 8 };
       if (b.t === 'entry') {
-        // Left text bold, right text (dates) right-aligned on the same line.
-        need(lead);
         const right = enc(b.right || '');
         const rw = width(right, size - 1, false);
-        const left = wrap(b.left, size, true, maxW - rw - 12);
-        left.forEach((l, k) => {
-          need(lead);
-          text(M, y - size, l, size, true);
-          if (k === 0 && right) text(PW - M - rw, y - size, right, size - 1, false);
-          y -= lead;
-        });
-        continue;
+        const left = wrap(b.left, size, true, maxW);
+        const inline = right && left.length === 1 && width(left[0], size, true) + rw + 12 <= maxW;
+        const meta = right && !inline ? wrap(b.right, size - 1, false, maxW) : [];
+        const height = (left.length + meta.length) * lead;
+        return { ...b, size, lead, gap, left, right, rw, inline, meta, height, minimum: height };
       }
       const indent = b.t === 'bullet' ? 12 : 0;
       const lines = wrap(b.text, size, !!b.bold, maxW - indent);
-      lines.forEach((l, k) => {
-        need(lead);
-        if (b.t === 'bullet' && k === 0) text(M + 2, y - size, '\u0095', size, false);
-        const x = b.center ? (PW - width(l, size, !!b.bold)) / 2 : M + indent;
-        text(x, y - size, l, size, !!b.bold);
-        y -= lead;
+      const height = lines.length * lead;
+      return { ...b, size, lead, gap, indent, lines, height, minimum: lead };
+    });
+    for (let i = 0; i < layout.length; i++) {
+      const b = layout[i];
+      // Keep section headings and role headings with the first content underneath.
+      let group = b.height;
+      let minimum = b.minimum;
+      for (let j = i; layout[j].keepNext && j + 1 < layout.length; j++) {
+        const next = layout[j + 1];
+        group += next.gap + next.height;
+        minimum += next.gap + next.minimum;
+      }
+      need((ops.length ? b.gap : 0) + Math.min(group <= capacity ? group : minimum, capacity));
+      if (ops.length) y -= b.gap;
+      if (b.t === 'rule') {
+        ops.push(`0.6 w ${M} ${y.toFixed(1)} m ${PW - M} ${y.toFixed(1)} l S`);
+        y -= b.height;
+        continue;
+      }
+      if (b.t === 'entry') {
+        b.left.forEach((line, k) => {
+          need(b.lead);
+          text(M, y - b.size, line, b.size, true);
+          if (k === 0 && b.inline) text(PW - M - b.rw, y - b.size, b.right, b.size - 1, false);
+          y -= b.lead;
+        });
+        for (const line of b.meta) {
+          need(b.lead);
+          text(M, y - b.size, line, b.size - 1, false);
+          y -= b.lead;
+        }
+        continue;
+      }
+      b.lines.forEach((line, k) => {
+        need(b.lead);
+        if (b.t === 'bullet' && k === 0) text(M + 2, y - b.size, '\u0095', b.size, false);
+        const x = b.center ? (PW - width(line, b.size, !!b.bold)) / 2 : M + b.indent;
+        text(x, y - b.size, line, b.size, !!b.bold);
+        y -= b.lead;
       });
     }
     newPage();
@@ -147,8 +181,8 @@
     b.push({ t: 'line', text: doc.name || '', size: 18, bold: true, center: true });
     if (doc.contact && doc.contact.length) b.push({ t: 'line', text: doc.contact.join('  |  '), size: 9, center: true, gap: 2 });
     const section = (title) => {
-      b.push({ t: 'line', text: title.toUpperCase(), size: 10.5, bold: true, gap: 10 });
-      b.push({ t: 'rule' });
+      b.push({ t: 'line', text: title.toUpperCase(), size: 10.5, bold: true, gap: 10, keepNext: true });
+      b.push({ t: 'rule', keepNext: true });
     };
     if (doc.summary) {
       section('Summary');
@@ -157,7 +191,7 @@
     if (doc.experience && doc.experience.length) {
       section('Experience');
       doc.experience.forEach((e, i) => {
-        b.push({ t: 'entry', left: e.heading, right: e.meta, gap: i ? 6 : 0 });
+        b.push({ t: 'entry', left: e.heading, right: e.meta, gap: i ? 6 : 0, keepNext: !!(e.bullets && e.bullets.length) });
         for (const x of e.bullets || []) b.push({ t: 'bullet', text: x });
       });
     }

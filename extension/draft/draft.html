@@ -68,6 +68,12 @@
           <button id="preview-refresh" hidden>Refresh preview</button>
         </div>
         <p id="preview-status" class="muted small" aria-live="polite"></p>
+        <div id="ats-check" class="ats-check" hidden>
+          <h3>ATS compatibility</h3>
+          <p id="ats-summary" aria-live="polite"></p>
+          <ul id="ats-findings"></ul>
+          <details><summary>Extracted PDF text</summary><pre id="ats-text"></pre></details>
+        </div>
         <div id="preview-pages" class="preview-pages" hidden></div>
       </section>
 
@@ -88,6 +94,7 @@
     <script src="../src/shared/ask-prompt.js"></script>
     <script src="../src/shared/draft.js"></script>
     <script src="../src/shared/pdf-writer.js"></script>
+    <script src="../src/shared/ats-check.js"></script>
     <script src="../src/shared/latex-writer.js"></script>
     <script src="../src/shared/llm.js"></script>
     <script src="draft.js"></script>

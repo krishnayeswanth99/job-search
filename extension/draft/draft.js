@@ -73,6 +73,7 @@ function render() {
   $('btn-approve').textContent = draft.status === 'approved' ? 'Approved ✓ (approve again after edits)' : application ? 'Approve & autofill application' : 'Approve & use documents';
   if (previewKind && !documents[previewKind]) clearPreview();
   else if (previewKind) schedulePreview();
+  else if (documents.resume) { previewKind = 'resume'; schedulePreview(); }
 }
 
 function selection() {
@@ -172,7 +173,7 @@ async function documentPayload(kind) {
   const name = (file && file.name) || `${(doc.name || 'resume').replace(/\s+/g, '-')}-${suffix}.pdf`;
   const bytes = file && file.dataBase64 ? Uint8Array.from(atob(file.dataBase64), (ch) => ch.charCodeAt(0)) : kind === 'resume' ? JC.pdf.resume(doc) : JC.pdf.letter(spec);
   const latex = source || (kind === 'resume' ? JC.latex.resume(doc) : JC.latex.letter(spec));
-  return { name, bytes, latex };
+  return { name, bytes, latex, doc, profile, job: current.job };
 }
 
 async function download(kind, format = 'pdf') {
@@ -205,6 +206,8 @@ function clearPreview() {
   $('preview-pages').replaceChildren();
   $('preview-status').textContent = '';
   $('preview-refresh').hidden = true;
+  $('ats-check').hidden = true;
+  $('ats-text').textContent = '';
   for (const id of ['preview-resume', 'preview-letter']) $(id).setAttribute('aria-pressed', 'false');
 }
 
@@ -212,6 +215,7 @@ function schedulePreview() {
   clearTimeout(previewTimer);
   previewRevision++;
   $('preview-status').textContent = 'Updating preview…';
+  $('ats-check').hidden = true;
   previewTimer = setTimeout(() => preview(previewKind), 400);
 }
 
@@ -224,6 +228,7 @@ async function preview(kind) {
   $('preview-letter').setAttribute('aria-pressed', String(kind === 'coverLetter'));
   $('preview-refresh').hidden = false;
   $('preview-status').textContent = 'Rendering PDF locally…';
+  $('ats-check').hidden = true;
   let loading;
   try {
     if (previewLoading) await previewLoading.destroy().catch(() => {});
@@ -234,9 +239,14 @@ async function preview(kind) {
     previewLoading = loading;
     const pdf = await loading.promise;
     const pages = document.createDocumentFragment();
+    const extractedPages = [];
     for (let n = 1; n <= pdf.numPages; n++) {
       if (revision !== previewRevision) return;
       const page = await pdf.getPage(n);
+      if (kind === 'resume') {
+        const content = await page.getTextContent();
+        extractedPages.push({ bounds: page.view, items: content.items.filter((item) => typeof item.str === 'string') });
+      }
       const viewport = page.getViewport({ scale: 1.2 });
       const canvas = el('canvas', { 'aria-label': `Page ${n} of ${pdf.numPages}` });
       canvas.width = Math.ceil(viewport.width);
@@ -248,6 +258,7 @@ async function preview(kind) {
     if (revision !== previewRevision) return;
     $('preview-pages').replaceChildren(pages);
     $('preview-pages').hidden = false;
+    if (kind === 'resume') renderAts(JC.ats.check({ ...payload, pages: extractedPages }));
     $('preview-status').textContent = `${kind === 'resume' ? 'Resume' : 'Cover letter'} · ${pdf.numPages} page${pdf.numPages === 1 ? '' : 's'}`;
   } catch (e) {
     if (revision === previewRevision) {
@@ -260,6 +271,23 @@ async function preview(kind) {
       await loading.destroy().catch(() => {});
     }
   }
+}
+function renderAts(result) {
+  const missing = result.missing.length;
+  const overflow = result.overflow.length;
+  $('ats-summary').textContent = `${result.expected - missing} of ${result.expected} resume items recovered from the PDF. ${overflow ? `${overflow} text run(s) outside the intended margins.` : 'Text fits within the page margins.'}`;
+  const findings = [];
+  if (missing) findings.push(`Check missing or altered text: ${result.missing.slice(0, 5).join(' | ')}${missing > 5 ? ` (and ${missing - 5} more)` : ''}`);
+  if (overflow) findings.push(`Check page ${result.overflow[0].page}: ${result.overflow[0].text}`);
+  if (result.relevant.length) {
+    findings.push(`${result.covered.length} of ${result.relevant.length} job-relevant skills from your profile appear in the PDF.`);
+    const absent = result.relevant.filter((skill) => !result.covered.includes(skill));
+    if (absent.length) findings.push(`Consider adding these existing skills if appropriate: ${absent.join(', ')}`);
+  } else findings.push('No matching profile skills identified in the available job description.');
+  findings.push('Local text and layout check. Employer ATS ranking varies.');
+  $('ats-findings').replaceChildren(...findings.map((finding) => el('li', {}, finding)));
+  $('ats-text').textContent = result.text;
+  $('ats-check').hidden = false;
 }
 $('preview-resume').addEventListener('click', () => preview('resume'));
 $('preview-letter').addEventListener('click', () => preview('coverLetter'));

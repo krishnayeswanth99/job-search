@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { loadJC } from './load.mjs';
 
-const JC = loadJC(['shared/config.js', 'shared/profile-schema.js', 'shared/field-rules.js', 'shared/ask-prompt.js', 'shared/draft.js', 'shared/pdf-writer.js', 'shared/latex-writer.js']);
+const JC = loadJC(['shared/config.js', 'shared/profile-schema.js', 'shared/field-rules.js', 'shared/ask-prompt.js', 'shared/draft.js', 'shared/pdf-writer.js', 'shared/latex-writer.js', 'shared/ats-check.js']);
 const profile = JC.normalizeProfile({
   personal: { firstName: 'Ada', lastName: 'Lovelace', email: 'ada@example.com' },
   work: { skills: 'Python, SQL, PyTorch' },
@@ -155,4 +155,31 @@ test('tailoring preserves omitted achievements, skills and roles even when a mod
     assert.equal(d.experience[1].bullets[0], 'Built Tableau dashboards.');
   }
   assert.equal(JC.draft.fromModel(shortReply, longProfile, job, '', { resume: true }).experience[0].bullets[0], bullets[11]);
+});
+
+
+test('PDF wraps unbroken strings and keeps section headings with the first bullet', () => {
+  const url = 'https://example.com/' + 'W'.repeat(160);
+  const lines = JC.pdf.wrap(url, 10.5, true, 504);
+  assert.ok(lines.length > 1);
+  assert.equal(lines.join(''), url);
+  assert.ok(lines.every((line) => line.length <= 65));
+  const blocks = Array.from({ length: 47 }, () => ({ t: 'line', text: 'Previous content' }));
+  blocks.push({ t: 'line', text: 'EXPERIENCE', gap: 10, keepNext: true }, { t: 'rule', keepNext: true }, { t: 'entry', left: 'New role', right: '2024', keepNext: true }, { t: 'bullet', text: 'First achievement' });
+  const pdf = Buffer.from(JC.pdf.build(blocks)).toString('latin1');
+  const streams = [...pdf.matchAll(/stream\n([\s\S]*?)\nendstream/g)].map((match) => match[1]);
+  assert.equal(streams.length, 2);
+  assert.doesNotMatch(streams[0], /EXPERIENCE/);
+  assert.match(streams[1], /EXPERIENCE[\s\S]*New role[\s\S]*First achievement/);
+});
+
+test('ATS check reports missing source text, margin overflow and job-relevant skill gaps', () => {
+  const doc = { name: 'Ada Lovelace', contact: ['ada@example.com'], summary: '', experience: [{ heading: 'Engineer', meta: '2024', bullets: ['Built JavaScript tools.', 'Maintained database.'] }], education: [], skills: ['JavaScript'], languages: '' };
+  const items = ['Ada Lovelace', 'EXPERIENCE', 'Engineer', '2024', 'Built JavaScript tools.', 'SKILLS', 'JavaScript'].map((str) => ({ str, transform: [1, 0, 0, 1, 54, 700], width: 100 }));
+  items[4].width = 570;
+  const result = JC.ats.check({ doc, pages: [{ bounds: [0, 0, 612, 792], items }], job: { description: 'Java and JavaScript' }, profile: { work: { skills: 'Java, JavaScript' } } });
+  assert.deepEqual(Array.from(result.missing), ['ada@example.com', 'Maintained database.']);
+  assert.equal(result.overflow.length, 1);
+  assert.deepEqual(Array.from(result.relevant), ['Java', 'JavaScript']);
+  assert.deepEqual(Array.from(result.covered), ['JavaScript']);
 });
